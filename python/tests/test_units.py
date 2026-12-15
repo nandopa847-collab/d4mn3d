@@ -24,6 +24,13 @@ from tlsforge.exceptions import (
 )
 from tlsforge.models import CaseInsensitiveHeaders, Response
 from tlsforge.session import CookieJar, _apply_params, _encode_body, _headers_to_pairs
+from tlsforge.solver import (
+    Challenge,
+    Solution,
+    as_solver,
+    detect_challenge,
+    normalize_solution,
+)
 
 
 @pytest.mark.parametrize(
@@ -203,3 +210,87 @@ def test_cookie_jar_public_api() -> None:
     assert jar.as_dict() == {"x": "1", "y": "2"}
     jar.clear()
     assert len(jar) == 0
+
+
+# ---------------------------------------------------------------------------
+# challenge detection + solver hook
+# ---------------------------------------------------------------------------
+def _challenge_response(status=403, headers=(), body=b"<html>Just a moment...</html>"):
+    return Response(
+        status,
+        list(headers),
+        body,
+        "https://target.test/page",
+        "HTTP/2.0",
+    )
+
+
+def test_detect_challenge_cloudflare() -> None:
+    challenge = detect_challenge(_challenge_response())
+    assert isinstance(challenge, Challenge)
+    assert challenge.kind == "cloudflare"
+    assert challenge.url == "https://target.test/page"
+
+    marked = detect_challenge(_challenge_response(200, [("cf-mitigated", "challenge")]))
+    assert marked is not None and marked.kind == "cloudflare"
+
+
+def test_detect_challenge_other_vendors() -> None:
+    datadome = detect_challenge(
+        _challenge_response(503, body=b"<script>window._pxCaptcha</script> datadome")
+    )
+    assert datadome is not None and datadome.kind in {"datadome", "perimeterx"}
+
+    akamai = detect_challenge(
+        _challenge_response(403, body=b"You don't have permission. Reference&#32;#18.abc")
+    )
+    assert akamai is not None and akamai.kind == "akamai"
+
+
+def test_detect_challenge_ignores_real_pages() -> None:
+    assert detect_challenge(_challenge_response(200, body=b"<html>Cloudflare docs</html>")) is None
+    assert detect_challenge(_challenge_response(404, body=b"not found")) is None
+    # A 200 that merely mentions cloudflare must not be treated as a challenge.
+    assert detect_challenge(_challenge_response(200, body=b"we use cloudflare")) is None
+
+
+def test_normalize_solution_shapes() -> None:
+    assert normalize_solution(None) is None
+    assert normalize_solution("") is None
+
+    explicit = normalize_solution(
+        Solution(cookies={"cf_clearance": "a"}, headers={"x-y": "1"})
+    )
+    assert explicit is not None
+    assert explicit.cookies == {"cf_clearance": "a"}
+    assert explicit.headers == {"x-y": "1"}
+
+    wrapped = normalize_solution({"cookies": {"k": "v"}, "headers": {}})
+    assert wrapped is not None and wrapped.cookies == {"k": "v"}
+
+    flat = normalize_solution({"cf_clearance": "abc"})
+    assert flat is not None and flat.cookies == {"cf_clearance": "abc"}
+
+    cookie_header = normalize_solution("cf_clearance=abc; __cf_bm=xyz")
+    assert cookie_header is not None
+    assert cookie_header.cookies == {"cf_clearance": "abc", "__cf_bm": "xyz"}
+
+    with pytest.raises(TypeError):
+        normalize_solution(42)
+
+
+def test_as_solver_shapes() -> None:
+    assert as_solver(None) is None
+
+    class Obj:
+        def solve(self, challenge):  # noqa: ANN001, ANN201
+            return None
+
+    obj = Obj()
+    assert as_solver(obj) is obj
+
+    wrapped = as_solver(lambda challenge: None)
+    assert wrapped is not None and wrapped.solve(None) is None
+
+    with pytest.raises(TypeError):
+        as_solver("not a solver")

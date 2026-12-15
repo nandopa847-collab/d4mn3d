@@ -102,6 +102,31 @@ La ABI reporta el error como JSON `{"kind": "...", "msg": "...", "url": "..."}`
 `too_many_redirects`, `invalid_url`, `read`) y expone `msg`, `url` y `kind`
 como atributos.
 
+## Retos JS (Cloudflare y compañía)
+
+`tlsforge` pasa la inspección de fingerprint, pero un interstitial
+`403 just a moment` o un Turnstile exige ejecutar JavaScript: eso no lo resuelve
+ningún cliente HTTP. Para eso existe el hook `solver=`:
+
+```python
+from tlsforge import Session
+
+def solver(challenge):
+    print("reto:", challenge.kind, challenge.status_code, challenge.url)
+    return {"cookies": {"cf_clearance": "..."}}
+
+with Session(impersonate="chrome_133", solver=solver) as s:
+    r = s.get("https://sitio-protegido.com/")
+```
+
+- Se llama solo cuando la respuesta parece un reto (`cf-mitigated`, `just a
+  moment`, DataDome, Akamai, PerimeterX, Incapsula, Kasada) y **nunca** con
+  `stream=True`.
+- La solución se instala (cookies en el jar, cabeceras en el reintento) y se
+  reintenta **una vez**. Si el solver devuelve `None`, recibes el reto intacto.
+- Acepta `Solution`, `{"cookies": ..., "headers": ...}`, un dict plano de
+  cookies o `"a=1; b=2"`.
+
 ## Desarrollo
 
 ```bash
@@ -109,12 +134,13 @@ cd python
 python -m pytest tests -q
 ```
 
-Los tests usan un `.so` falso (`tests/mocklib.c`) que implementa las 15
-funciones `tf_*`, así que no hace falta compilar el motor Go para probar la
-capa Python.
+Los tests usan un `.so` falso (`tests/mocklib.c`) que implementa las funciones
+`tf_*`, así que no hace falta compilar el motor Go para probar la capa Python.
 
 ## Limitaciones (v1)
 
 - Linux x86_64.
 - Sin multipart, reintentos ni persistencia de cookies en disco (F2).
 - `verify=False` desactiva la verificación TLS; no se acepta una ruta de CA.
+- Sin HTTP/3 (F2).
+- El hook de solver no incluye ningún solver: se lo conectas tú.

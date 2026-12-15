@@ -220,3 +220,4 @@ Requisitos:
 - `params` → query string con `urllib.parse`; `json=` → body + `content-type: application/json`; `data=` dict → `application/x-www-form-urlencoded`; bytes/str → tal cual.
 - `headers` se preserva **en orden** (dict de Python conserva inserción). El orden importa: es parte del fingerprint.
 - Cookies: jar en Python por sesión (leer `Set-Cookie` de cada respuesta, mandar `cookie` en la siguiente si el usuario no puso una). Sin `jupyter` ni dependencias externas.
+- Retos JS: `Session(solver=...)` acepta un callable `solver(challenge) -> solución` o un objeto con `.solve(challenge)`. El módulo `tlsforge.solver` detecta Cloudflare/Akamai/DataDome/PerimeterX/Incapsula/Kasada, entrega un `Challenge` (`url`, `status_code`, `headers`, `body`, `kind`) y normaliza la respuesta a `Solution(cookies, headers)`; se reintenta **una vez**. Sin solver, o con `None`, el reto se devuelve intacto. `stream=True` nunca invoca al solver.

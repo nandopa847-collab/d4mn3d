@@ -61,9 +61,10 @@ Cada perfil define, **de forma coherente entre sí**:
 1. **HTTP/2 exacto, no aproximado.** SETTINGS y su orden, WINDOW_UPDATE, PRIORITY,
    orden de pseudo-cabeceras y tabla HPACK por perfil. Es el fallo más común de
    `curl_cffi` (nghttp2 parcheado a medias).
-2. **Perfiles como datos, no como código.** `profiles.json` generado desde upstream
-   (`utls`/`tls-client`) con un script; actualizar Chrome no exige recompilar ni
-   esperar release.
+2. **Perfiles heredados de upstream, no transcritos a mano.** El motor lee
+   `tls-client` (`profiles.MappedTLSClients`, misma versión de `utls`/`fhttp`):
+   SETTINGS, su orden, WINDOW_UPDATE, PRIORITY, pseudo-cabeceras y hasta Chrome 154.
+   Actualizar = subir una dependencia; cero números copiados a ojo.
 3. **Autodiagnóstico por capa.** `Session.diagnose()` pide a un endpoint de eco qué
    ven el servidor (JA3, JA4, SETTINGS, orden de cabeceras, protocolo) y lo compara
    con el baseline del perfil. Dice *en qué capa* te detectan, en vez de adivinar.
@@ -78,11 +79,11 @@ Cada perfil define, **de forma coherente entre sí**:
 
 ## Fases
 
-- **F1 (esta):** motor + puente + paquete Python + verificación de fingerprints.
-  Goal: `Session(impersonate="chrome_133").get("https://tls.peet.ws/api/all")`
-  devuelve ja3/ja4/http2 iguales a un Chrome real.
-- **F1.5:** `diagnose()`, comparación contra baseline, `profiles.json` generado,
-  hook `solver=` (sin implementar ningún solver), errores tipados de extremo a extremo.
+- **F1 (hecha):** motor + puente + paquete Python + verificación de fingerprints.
+  Verificado: `Session(impersonate="chrome_133").get("https://tls.peet.ws/api/all")`
+  devuelve ja3/ja4/http2 coherentes con Chrome real, y los perfiles difieren entre sí.
+- **F1.5 (en curso):** hook `solver=` y errores tipados de extremo a extremo **hechos**;
+  `diagnose()` vive por ahora en `scripts/fingerprint_core.py` (fuera del `.so`).
 - **F2:** HTTP/3/QUIC con fingerprint de transporte; cookies persistentes, proxies
   SOCKS5/HTTP con auth y rotación, streaming real, multipart, reintentos,
   timeouts finos, cancelación.

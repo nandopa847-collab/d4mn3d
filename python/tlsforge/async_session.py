@@ -27,6 +27,7 @@ class AsyncSession:
         verify: bool = True,
         headers: Any = None,
         http_version: str = "auto",
+        solver: Any = None,
         **kwargs: Any,
     ) -> None:
         self._session = Session(
@@ -36,6 +37,7 @@ class AsyncSession:
             verify=verify,
             headers=headers,
             http_version=http_version,
+            solver=solver,
             **kwargs,
         )
 

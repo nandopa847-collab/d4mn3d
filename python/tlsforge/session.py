@@ -16,6 +16,7 @@ from urllib.parse import urlencode, urlsplit, urlunsplit
 from ._ffi import _Lib, get_lib
 from .exceptions import TlsForgeError
 from .models import Response
+from .solver import Challenge, Solution, as_solver, detect_challenge, normalize_solution
 
 __all__ = ["Session", "CookieJar"]
 
@@ -399,6 +400,7 @@ class Session:
         verify: bool = True,
         headers: Any = None,
         http_version: str = "auto",
+        solver: Any = None,
         **kwargs: Any,
     ) -> None:
         self.impersonate = impersonate or "chrome_133"
@@ -410,6 +412,7 @@ class Session:
             name: value for name, value in self._default_pairs
         }
         self.cookies = CookieJar()
+        self._solver = as_solver(solver)
         self._closed = False
         self._handle: Optional[int] = None
 
@@ -447,6 +450,82 @@ class Session:
 
     # -- request ------------------------------------------------------
     def request(
+        self,
+        method: str,
+        url: str,
+        headers: Any = None,
+        params: Any = None,
+        data: Any = None,
+        json: Any = None,
+        timeout: Any = None,
+        allow_redirects: bool = True,
+        stream: bool = False,
+        proxy: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Response:
+        """Perform one request, clearing a challenge via ``solver`` if set.
+
+        When the server answers with a Cloudflare/Akamai/... interstitial and a
+        solver is configured, the solver gets the challenge, its cookies (and
+        optional headers) are installed, and the request is retried **once**.
+        No solver, or a solver that returns nothing, means the challenge
+        response is returned untouched.
+        """
+
+        response = self._request_once(
+            method,
+            url,
+            headers=headers,
+            params=params,
+            data=data,
+            json=json,
+            timeout=timeout,
+            allow_redirects=allow_redirects,
+            stream=stream,
+            proxy=proxy,
+            **kwargs,
+        )
+
+        if self._solver is None or stream:
+            return response
+
+        challenge = detect_challenge(response)
+        if challenge is None:
+            return response
+
+        solution = normalize_solution(self._solver.solve(challenge))
+        if solution is None:
+            return response
+
+        self._install_solution(solution, challenge)
+        retry_headers = _headers_to_pairs(headers)
+        retry_headers.extend(solution.headers.items())
+        return self._request_once(
+            method,
+            url,
+            headers=retry_headers,
+            params=params,
+            data=data,
+            json=json,
+            timeout=timeout,
+            allow_redirects=allow_redirects,
+            stream=False,
+            proxy=proxy,
+            **kwargs,
+        )
+
+    def _install_solution(self, solution: Solution, challenge: Challenge) -> None:
+        host = (urlsplit(challenge.url).hostname or "").lower()
+        if not host:
+            return
+        # Cookies from a challenge are meant for the whole site: use the
+        # registrable-ish suffix so the retry also matches on redirects.
+        parts = host.split(".")
+        domain = ".".join(parts[-2:]) if len(parts) >= 2 else host
+        for name, value in solution.cookies.items():
+            self.cookies.set(name, value, domain=domain, path="/")
+
+    def _request_once(
         self,
         method: str,
         url: str,

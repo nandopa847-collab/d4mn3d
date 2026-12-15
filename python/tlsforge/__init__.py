@@ -26,6 +26,7 @@ from .exceptions import (
 )
 from .models import CaseInsensitiveHeaders, Response
 from .session import CookieJar, Session
+from .solver import CallableSolver, Challenge, Solution, Solver
 
 __version__ = "0.1.0"
 
@@ -36,6 +37,10 @@ __all__ = [
     "Response",
     "CaseInsensitiveHeaders",
     "CookieJar",
+    "Challenge",
+    "Solution",
+    "Solver",
+    "CallableSolver",
     "TlsForgeError",
     "TlsForgeTimeout",
     "TlsForgeConnectError",

@@ -368,3 +368,100 @@ def test_async_shortcuts_and_close() -> None:
             await session.get("https://example.test/")
 
     asyncio.run(run())
+
+
+# ---------------------------------------------------------------------------
+# solver hook (F1.5): challenge -> solver -> one retry
+# ---------------------------------------------------------------------------
+def test_solver_retries_once_and_installs_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    calls: list = []
+
+    def fake_once(self, method, url, headers=None, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(headers)
+        if len(calls) == 1:
+            return Response(
+                403,
+                [("cf-mitigated", "challenge")],
+                b"<html>Just a moment...</html>",
+                url,
+                "HTTP/2.0",
+            )
+        return Response(200, [], b"real page", url, "HTTP/2.0")
+
+    seen: list = []
+
+    def solver(challenge):  # noqa: ANN001, ANN202
+        seen.append(challenge.kind)
+        return {"cookies": {"cf_clearance": "abc"}, "headers": {"x-solved": "1"}}
+
+    session = Session(impersonate="chrome_133", solver=solver)
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    response = session.get("https://example.test/page")
+
+    assert response.status_code == 200
+    assert response.content == b"real page"
+    assert seen == ["cloudflare"]
+    assert len(calls) == 2
+    # The solution headers ride along on the retry.
+    assert ("x-solved", "1") in (calls[1] or [])
+    # And the cookies landed in the jar for this site.
+    assert "cf_clearance=abc" in session.cookies.header_for("https://example.test/page")
+
+
+def test_solver_none_response_keeps_challenge(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    calls: list = []
+
+    def fake_once(self, method, url, headers=None, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(url)
+        return Response(
+            403, [("cf-mitigated", "challenge")], b"Just a moment...", url, "HTTP/2.0"
+        )
+
+    session = Session(impersonate="chrome_133", solver=lambda challenge: None)
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    response = session.get("https://example.test/page")
+
+    assert response.status_code == 403
+    assert len(calls) == 1  # no blind retry
+
+
+def test_no_solver_never_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    calls: list = []
+
+    def fake_once(self, method, url, headers=None, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(url)
+        return Response(
+            403, [("cf-mitigated", "challenge")], b"Just a moment...", url, "HTTP/2.0"
+        )
+
+    session = Session(impersonate="chrome_133")
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    assert session.get("https://example.test/page").status_code == 403
+    assert len(calls) == 1
+
+
+def test_stream_skips_solver(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    calls: list = []
+
+    def fake_once(self, method, url, headers=None, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(url)
+        return Response(403, [], None, url, "HTTP/2.0")
+
+    session = Session(impersonate="chrome_133", solver=lambda challenge: "a=1")
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    response = session.get("https://example.test/page", stream=True)
+
+    assert response.status_code == 403
+    assert len(calls) == 1
