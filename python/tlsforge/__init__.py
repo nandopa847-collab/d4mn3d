@@ -15,6 +15,7 @@ The native engine (``libtlsforge.so``) is loaded lazily on the first session.
 from __future__ import annotations
 
 from .async_session import AsyncSession
+from .diagnose import Diagnosis, available_baselines
 from . import requests as requests  # noqa: A004  (curl_cffi-style facade)
 from .exceptions import (
     HTTPError,
@@ -39,6 +40,8 @@ __all__ = [
     "requests",
     "CaseInsensitiveHeaders",
     "CookieJar",
+    "Diagnosis",
+    "available_baselines",
     "Challenge",
     "Solution",
     "Solver",

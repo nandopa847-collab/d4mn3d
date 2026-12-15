@@ -16,6 +16,7 @@ from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
 from ._ffi import _Lib, get_lib
 from .cookies import CookieJar, registrable_domain
+from .diagnose import DEFAULT_DIAGNOSE_URL, Diagnosis, diagnose_payload
 from .exceptions import TlsForgeConnectError, TlsForgeError, TlsForgeRedirectError, TlsForgeTimeout
 from .models import Response
 from .solver import Challenge, Solution, as_solver, detect_challenge, normalize_solution
@@ -801,6 +802,52 @@ class Session:
 
     def options(self, url: str, **kwargs: Any) -> Response:
         return self.request("OPTIONS", url, **kwargs)
+
+    # -- diagnostics --------------------------------------------------
+    def diagnose(
+        self,
+        url: str = DEFAULT_DIAGNOSE_URL,
+        *,
+        profile: Optional[str] = None,
+        timeout: Any = None,
+        headers: Any = None,
+        baseline: Optional[dict] = None,
+    ) -> Diagnosis:
+        """Measure this client's fingerprint and compare it with a baseline.
+
+        Fetches ``url`` (default ``https://tls.peet.ws/api/all``) with the
+        session's profile — or ``profile`` when given — normalizes the response
+        and compares it field by field with the bundled baseline for that
+        profile.  ``baseline`` can override the bundled JSON document.
+
+        Returns a :class:`~tlsforge.diagnose.Diagnosis` whose ``.ok`` is True
+        when every critical field matches, whose ``__str__`` renders a table,
+        and whose ``.to_dict()`` is JSON-serializable.
+        """
+
+        target_profile = profile or self.impersonate
+        response = self.get(
+            url,
+            timeout=timeout,
+            headers=headers,
+            impersonate=profile,
+        )
+        if response.status_code != 200:
+            raise TlsForgeError(
+                f"diagnose: {url} answered HTTP {response.status_code}"
+            )
+        try:
+            payload = response.json()
+        except Exception as exc:
+            raise TlsForgeError(
+                f"diagnose: {url} did not return a JSON fingerprint: {exc}"
+            ) from exc
+        return diagnose_payload(
+            payload,
+            profile=target_profile,
+            url=str(response.url or url),
+            baseline=baseline,
+        )
 
     def _handle_for(self, profile: Optional[str]) -> int:
         """Native handle for ``profile`` (cached), or the session's own handle."""

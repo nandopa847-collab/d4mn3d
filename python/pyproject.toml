@@ -29,7 +29,14 @@ packages = ["tlsforge"]
 include-package-data = true
 
 [tool.setuptools.package-data]
-tlsforge = ["_lib/*.so", "_lib/*.dylib", "_lib/*.dll", "*.so", "_data/*.gz"]
+tlsforge = [
+    "_lib/*.so",
+    "_lib/*.dylib",
+    "_lib/*.dll",
+    "*.so",
+    "_data/*.gz",
+    "_data/baselines/*.json",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -231,3 +231,44 @@ def test_programmatic_jar_and_per_request_cookies(base_url) -> None:
             base_url + "/echo", headers={"cookie": "manual=1"}
         ).json()
         assert _header_values(payload, "cookie") == ["manual=1"]
+
+
+def test_diagnose_against_local_peet_compatible_server() -> None:
+    import json
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from tlsforge.diagnose import normalize_peet
+
+    fixture = Path(__file__).resolve().parent / "fixtures" / "peet_all_example.json"
+    payload = json.loads(fixture.read_text(encoding="utf-8"))
+    body = json.dumps(payload).encode("utf-8")
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, fmt, *args):  # noqa: A003
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    baseline = normalize_peet(payload, profile="fixture")
+    try:
+        with Session(impersonate="chrome_133", timeout=10) as session:
+            diagnosis = session.diagnose(
+                "http://%s:%s/api/all" % (host, port), baseline=baseline
+            )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+    assert diagnosis.ok is True
+    assert diagnosis.fingerprint["tls"]["ja4"] == payload["tls"]["ja4"]
+    assert "OK:" in str(diagnosis)

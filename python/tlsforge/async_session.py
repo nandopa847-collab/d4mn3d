@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Optional
 
+from .diagnose import DEFAULT_DIAGNOSE_URL, Diagnosis
 from .models import Response
 from .session import CookieJar, Session
 
@@ -100,6 +101,13 @@ class AsyncSession:
         return await self.request("OPTIONS", url, **kwargs)
 
     # -- lifecycle ----------------------------------------------------
+    async def diagnose(
+        self, url: str = DEFAULT_DIAGNOSE_URL, **kwargs: Any
+    ) -> Diagnosis:
+        """Async :meth:`Session.diagnose`; runs the fetch in a worker thread."""
+
+        return await asyncio.to_thread(self._session.diagnose, url, **kwargs)
+
     async def close(self) -> None:
         await asyncio.to_thread(self._session.close)
 
