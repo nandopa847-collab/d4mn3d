@@ -354,6 +354,21 @@ def _as_list(value: Any) -> List[Any]:
     return [value]
 
 
+def _scheme_proxy(mapping: Any, url: str) -> Optional[Any]:
+    """Pick the proxy for a URL scheme from a requests/curl_cffi style dict."""
+
+    if not isinstance(mapping, Mapping):
+        return None
+    try:
+        scheme = (urlsplit(url).scheme or "").lower()
+    except ValueError:
+        scheme = ""
+    for key in (scheme, "all", "https" if scheme == "https" else "http"):
+        if key and mapping.get(key):
+            return mapping[key]
+    return None
+
+
 # ---------------------------------------------------------------------------
 # session
 # ---------------------------------------------------------------------------
@@ -374,6 +389,12 @@ class Session:
     ) -> None:
         self.impersonate = impersonate or "chrome_133"
         self.proxy = proxy
+        self.proxies = kwargs.pop("proxies", None)
+        self._proxy_lock = threading.Lock()
+        self._proxy_index = 0
+        self.max_redirects = int(kwargs.pop("max_redirects", 10))
+        self.retries = int(kwargs.pop("retries", 0) or 0)
+        self.retry_delay = kwargs.pop("retry_delay", None)
         self.http_version = _normalize_http_version(http_version)
         # verify is a bool, or a path to a PEM CA bundle (like requests).
         self.ca_cert: Optional[str] = None
@@ -409,14 +430,17 @@ class Session:
 
         self._lib: _Lib = get_lib()
 
+        # Session headers are merged per request in Python so mutating
+        # ``session.headers`` (or deleting a key) takes effect immediately.
+        config_proxy = proxy if isinstance(proxy, str) else ""
         config: Dict[str, Any] = {
             "profile": self.impersonate,
-            "proxy": proxy or "",
+            "proxy": config_proxy,
             "timeout_ms": _to_ms(timeout),
             "connect_timeout_ms": _to_ms(self._connect_timeout),
             "verify": self.verify,
             "ca_cert": self.ca_cert or "",
-            "default_headers": list(self._default_pairs),
+            "default_headers": [],
             "header_order": _as_list(kwargs.pop("header_order", None)),
             "ja3": kwargs.pop("ja3", "") or "",
             "alpn": _as_list(kwargs.pop("alpn", None)),
@@ -433,6 +457,40 @@ class Session:
         self._base_config = dict(config)
         self._handle = self._lib.session_new(config)
 
+    # -- proxies ------------------------------------------------------
+    def _rotate_proxy(self, value: Any) -> str:
+        """Resolve one proxy from a string or a round-robin sequence."""
+
+        if isinstance(value, (list, tuple)):
+            choices = [str(item) for item in value if item]
+            if not choices:
+                return ""
+            with self._proxy_lock:
+                choice = choices[self._proxy_index % len(choices)]
+                self._proxy_index += 1
+            return choice
+        return str(value or "")
+
+    def _proxy_for_url(
+        self,
+        url: str,
+        proxy: Optional[Any] = None,
+        proxies: Any = None,
+    ) -> str:
+        if proxy is not None:
+            return self._rotate_proxy(proxy)
+        explicit = _scheme_proxy(proxies, url)
+        if explicit is not None:
+            return self._rotate_proxy(explicit)
+        session_mapped = _scheme_proxy(self.proxies, url)
+        if session_mapped is not None:
+            return self._rotate_proxy(session_mapped)
+        if proxies and not isinstance(proxies, Mapping):
+            return self._rotate_proxy(proxies)
+        if self.proxy is not None:
+            return self._rotate_proxy(self.proxy)
+        return ""
+
     # -- request ------------------------------------------------------
     def request(
         self,
@@ -442,15 +500,19 @@ class Session:
         params: Any = None,
         data: Any = None,
         json: Any = None,
+        content: Any = None,
         timeout: Any = None,
         allow_redirects: bool = True,
         stream: bool = False,
-        proxy: Optional[str] = None,
+        proxy: Optional[Any] = None,
+        proxies: Any = None,
         auth: Any = None,
         cookies: Any = None,
         files: Any = None,
         retries: Optional[int] = None,
         retry_delay: Optional[float] = None,
+        max_redirects: Optional[int] = None,
+        referer: Optional[str] = None,
         impersonate: Optional[str] = None,
         **kwargs: Any,
     ) -> Response:
@@ -472,6 +534,14 @@ class Session:
         method = str(method).upper()
         target = _apply_params(str(url), params)
 
+        if content is not None:
+            if data is not None:
+                raise ValueError("pass either 'data' or 'content', not both")
+            if isinstance(content, (bytes, bytearray, memoryview)):
+                data = bytes(content)
+            else:
+                data = str(content)
+
         pairs = _headers_to_pairs(headers)
         if files:
             body, content_type = _encode_multipart(data, files)
@@ -481,13 +551,26 @@ class Session:
             pairs.append(("content-type", content_type))
         if auth is not None and not _has_header(pairs, "authorization"):
             pairs.append(("authorization", _basic_auth(auth)))
+        if referer is not None and not _has_header(pairs, "referer"):
+            pairs.append(("referer", str(referer)))
 
         extra_cookies = _cookie_pairs(cookies)
-        max_redirects = int(kwargs.pop("max_redirects", 10))
+        if max_redirects is None:
+            max_redirects = self.max_redirects
+        else:
+            max_redirects = int(max_redirects)
+        timeout = timeout
         request_timeout = self.timeout if timeout is None else timeout
         request_http_version = kwargs.pop("http_version", None)
+        if retries is None:
+            retries = self.retries
         retry_count = max(0, int(retries or 0))
+        if retry_delay is None:
+            retry_delay = self.retry_delay
         backoff = 0.0 if retry_delay is None else max(0.0, float(retry_delay))
+        # Pick one proxy for the whole chain when the caller passed a pool.
+        if proxy is not None and not isinstance(proxy, str):
+            proxy = self._rotate_proxy(proxy)
 
         idempotent = method in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"}
         attempt = 0
@@ -502,6 +585,7 @@ class Session:
                     allow_redirects=allow_redirects,
                     stream=stream,
                     proxy=proxy,
+                    proxies=proxies,
                     max_redirects=max_redirects,
                     http_version=request_http_version,
                     cookies_extra=extra_cookies,
@@ -544,6 +628,7 @@ class Session:
             allow_redirects=allow_redirects,
             stream=False,
             proxy=proxy,
+            proxies=proxies,
             max_redirects=max_redirects,
             http_version=request_http_version,
             cookies_extra=extra_cookies,
@@ -561,8 +646,9 @@ class Session:
         timeout: Any,
         allow_redirects: bool,
         stream: bool,
-        proxy: Optional[str],
-        max_redirects: int,
+        proxy: Optional[Any],
+        proxies: Any = None,
+        max_redirects: int = 10,
         http_version: Optional[str],
         cookies_extra: Optional[List[Tuple[str, str]]],
         impersonate: Optional[str] = None,
@@ -581,14 +667,25 @@ class Session:
         if any(name.lower().startswith("sec-fetch-") for name, _ in headers):
             browser_headers = True
 
+        # A session-level proxy pool rotates once per request, keeping the
+        # same exit IP across the redirect chain.
+        fixed_proxy = proxy
+        if fixed_proxy is None and proxies is None and self.proxies is None and self.proxy is not None:
+            fixed_proxy = self._rotate_proxy(self.proxy)
+
         while True:
+            if fixed_proxy is not None and not isinstance(fixed_proxy, str):
+                base_proxy = self._rotate_proxy(fixed_proxy)
+            else:
+                base_proxy = fixed_proxy
+            hop_proxy = self._proxy_for_url(current_url, base_proxy, proxies)
             response = self._request_once(
                 current_method,
                 current_url,
                 headers=current_headers,
                 data=current_body,
                 timeout=timeout,
-                proxy=proxy,
+                proxy=hop_proxy,
                 http_version=http_version,
                 cookies_extra=active_cookies,
                 impersonate=impersonate,
@@ -649,8 +746,13 @@ class Session:
                     "host",
                 )
                 active_cookies = None
-                for default_name in ("authorization", "proxy-authorization", "cookie"):
-                    if _has_header(self._default_pairs, default_name):
+                for default_name in (
+                    "authorization",
+                    "proxy-authorization",
+                    "cookie",
+                    "host",
+                ):
+                    if _has_header(self.headers, default_name):
                         hop_omit.append(default_name)
             elif _url_authority(last_url) != _url_authority(next_url):
                 current_headers = _drop_headers(current_headers, "host")
@@ -692,7 +794,7 @@ class Session:
 
             current_method = next_method
             current_url = next_url
-            omit_headers = hop_omit
+            omit_headers = sorted(set(omit_headers) | set(hop_omit))
 
     def _install_solution(self, solution: Solution, challenge: Challenge) -> None:
         host = (urlsplit(challenge.url).hostname or "").lower()
@@ -729,31 +831,40 @@ class Session:
         omit = [str(name).lower() for name in (omit_headers or ())]
         omit_set = set(omit)
 
-        if not _has_header(pairs, "cookie") and (
-            "cookie" in omit_set or not _has_header(self._default_pairs, "cookie")
-        ):
+        # Merge live session headers underneath the per-request headers.
+        # Per-request values win; omitted session headers (e.g. credentials
+        # after a cross-origin redirect) are not re-added.
+        session_pairs = _headers_to_pairs(self.headers)
+        request_names = {name.lower() for name, _ in pairs}
+        merged = [
+            (name, value)
+            for name, value in session_pairs
+            if name.lower() not in omit_set and name.lower() not in request_names
+        ] + pairs
+
+        if not _has_header(merged, "cookie"):
             jar_pairs = self.cookies.pairs_for(url)
             extra_pairs = list(cookies_extra or ())
             if jar_pairs or extra_pairs:
                 # Per-request cookies override jar cookies with the same name.
                 overridden = {name for name, _ in extra_pairs}
-                merged_pairs = [
+                cookie_pairs = [
                     (name, value)
                     for name, value in jar_pairs
                     if name not in overridden
                 ] + extra_pairs
-                pairs.append(("cookie", _cookie_header(merged_pairs)))
+                merged.append(("cookie", _cookie_header(cookie_pairs)))
 
         payload: Dict[str, Any] = {
             "method": str(method).upper(),
             "url": url,
-            "headers": [[name, value] for name, value in pairs],
+            "headers": [[name, value] for name, value in merged],
             "body_b64": base64.b64encode(body).decode("ascii") if body else "",
             "timeout_ms": _to_ms(self.timeout if timeout is None else timeout),
             # Redirects are followed in Python so `.history` is accurate.
             "allow_redirects": False,
             "max_redirects": 0,
-            "proxy": proxy if proxy is not None else (self.proxy or ""),
+            "proxy": proxy if proxy is not None else "",
             "http_version": _normalize_http_version(
                 http_version or self.http_version
             ),

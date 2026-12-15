@@ -60,6 +60,14 @@ class AsyncSession:
         return self._session.proxy
 
     @property
+    def proxies(self) -> Any:
+        return self._session.proxies
+
+    @property
+    def max_redirects(self) -> int:
+        return self._session.max_redirects
+
+    @property
     def timeout(self) -> Any:
         return self._session.timeout
 

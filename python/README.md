@@ -69,6 +69,13 @@ s.close()
 - `verify=` acepta `False` o la ruta a un bundle PEM de CA (como `requests`).
 - `impersonate=` se puede pasar en cada petición para usar otro perfil sin
   cambiar de sesión.
+- `proxies=` acepta el dict estilo requests (`{"http": ..., "https": ...}`);
+  `proxy=` acepta una URL o una lista que rota round-robin por petición
+  (esquemas `http`, `https`, `socks5`, `socks5h`, con `user:pass@`).
+- `content=` (cuerpo crudo, alias de `data=bytes`), `referer=`, `max_redirects=`
+  por petición o en `Session(max_redirects=...)`, `retries=`/`retry_delay=` como
+  defaults de sesión, y mutar `session.headers` después de crear la sesión
+  afecta a las siguientes peticiones.
 
 ### Subidas, auth, reintentos y redirecciones
 

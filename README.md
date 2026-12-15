@@ -175,7 +175,7 @@ nota; el resto de capas (JA4, TLS, HTTP/2, cabeceras) sí se exige. También hay
   reintentos, `tlsforge.requests` estilo curl_cffi
 - [x] `Session.diagnose()` con baselines empaquetados y reglas por navegador
 - [x] Persistencia de cookies (`cookies.txt`, estilo curl) y `verify=<ruta CA>`
-- [x] Pruebas: `go test ./core/`, 108 tests Python con `.so` falso, 29 tests
+- [x] Pruebas: `go test ./core/`, 113 tests Python con `.so` falso, 30 tests
   locales de integración sin red, 17 tests de red
 - [ ] HTTP/3 (QUIC) con fingerprint de transporte — fase F2
 - [ ] Multipart por streaming y proxies con rotación — fase F2

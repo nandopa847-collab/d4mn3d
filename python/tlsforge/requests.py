@@ -44,10 +44,13 @@ def request(
     url: str,
     *,
     impersonate: Optional[str] = None,
-    proxy: Optional[str] = None,
+    proxy: Optional[Any] = None,
+    proxies: Any = None,
     timeout: Any = 30.0,
     verify: Any = True,
     headers: Any = None,
+    http_version: str = "auto",
+    default_headers: bool = True,
     **kwargs: Any,
 ) -> Response:
     """One request in its own session; ``impersonate`` picks the browser."""
@@ -55,9 +58,12 @@ def request(
     with Session(
         impersonate=impersonate or DEFAULT_IMPERSONATE,
         proxy=proxy,
+        proxies=proxies,
         timeout=timeout,
         verify=verify,
         headers=headers,
+        http_version=http_version,
+        default_headers=default_headers,
     ) as session:
         return session.request(method, url, **kwargs)
 

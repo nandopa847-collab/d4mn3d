@@ -862,3 +862,109 @@ def test_session_cookies_init_and_persistence(tmp_path) -> None:
         assert restored.load_cookies(path) == 2
         assert restored.cookies.get("a") == "1"
         assert restored.cookies.get("b", domain="example.com") == "2"
+
+
+
+# ---------------------------------------------------------------------------
+# curl_cffi parity: proxies, content/referer, live session headers
+# ---------------------------------------------------------------------------
+def test_proxies_dict_and_rotation() -> None:
+    session = Session(
+        impersonate="chrome_133",
+        proxies={"https": ["http://p1:8080", "http://p2:8080"], "http": "http://plain:8080"},
+    )
+    with session:
+        first = _sent_request(session.get("https://example.com/echo"))
+        second = _sent_request(session.get("https://example.com/echo"))
+        third = _sent_request(session.get("http://example.com/echo"))
+        assert [first["proxy"], second["proxy"], third["proxy"]] == [
+            "http://p1:8080",
+            "http://p2:8080",
+            "http://plain:8080",
+        ]
+
+        # Per-request proxy wins over the session's proxies.
+        fourth = _sent_request(
+            session.get(
+                "https://example.com/echo",
+                proxy="socks5://user:pass@127.0.0.1:1080",
+            )
+        )
+        assert fourth["proxy"] == "socks5://user:pass@127.0.0.1:1080"
+
+        # Per-request proxies mapping wins as well.
+        fifth = _sent_request(
+            session.get("https://example.com/echo", proxies={"https": "http://req:9"})
+        )
+        assert fifth["proxy"] == "http://req:9"
+
+
+def test_session_proxy_pool_rotates_once_per_request() -> None:
+    with Session(impersonate="chrome_133", proxy=["http://p1:1", "http://p2:2"]) as session:
+        first = _sent_request(session.get("https://example.com/echo"))
+        second = _sent_request(session.get("https://example.com/echo"))
+        assert first["proxy"] == "http://p1:1"
+        assert second["proxy"] == "http://p2:2"
+
+
+def test_live_session_headers_update_and_delete() -> None:
+    with Session(impersonate="chrome_133", headers={"x-init": "1"}) as session:
+        first = _sent_request(session.get("https://example.com/echo"))
+        assert dict(first["headers"])["x-init"] == "1"
+
+        session.headers.update({"X-Live": "2", "x-init": "changed"})
+        second = _sent_request(session.get("https://example.com/echo"))
+        headers = dict(second["headers"])
+        assert headers["x-init"] == "changed"
+        assert headers["X-Live"] == "2"
+
+        del session.headers["x-init"]
+        third = _sent_request(session.get("https://example.com/echo"))
+        assert "x-init" not in dict(third["headers"])
+
+        # Per-request headers still win over session headers, without
+        # duplicating the header line.
+        fourth = _sent_request(
+            session.get("https://example.com/echo", headers={"X-Live": "req"})
+        )
+        values = _header_values(fourth["headers"], "x-live")
+        assert values == ["req"]
+
+
+def test_content_and_referer_shorthands() -> None:
+    with Session(impersonate="chrome_133") as session:
+        sent = _sent_request(
+            session.post(
+                "https://example.com/echo",
+                content=b"raw-bytes",
+                referer="https://example.com/source",
+                headers={"content-type": "application/octet-stream"},
+            )
+        )
+        assert base64.b64decode(sent["body_b64"]) == b"raw-bytes"
+        assert dict(sent["headers"])["referer"] == "https://example.com/source"
+
+        with pytest.raises(ValueError):
+            session.post("https://example.com/echo", data=b"a", content=b"b")
+
+
+def test_session_level_redirect_and_retry_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    def always_redirect(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        return Response(302, [("location", "/again")], b"", url, "HTTP/1.1")
+
+    with Session(
+        impersonate="chrome_133", max_redirects=1, retries=1, retry_delay=0
+    ) as session:
+        monkeypatch.setattr(session, "_request_once", always_redirect.__get__(session))
+        assert session.max_redirects == 1
+        assert session.retries == 1
+
+        # Session max_redirects is used when the request does not pass one.
+        with pytest.raises(TlsForgeRedirectError):
+            session.get("https://example.com/start")
+
+        # allow_redirects=False still returns the 3xx hop.
+        response = session.get("https://example.com/start", allow_redirects=False)
+        assert response.status_code == 302

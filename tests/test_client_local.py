@@ -272,3 +272,26 @@ def test_diagnose_against_local_peet_compatible_server() -> None:
     assert diagnosis.ok is True
     assert diagnosis.fingerprint["tls"]["ja4"] == payload["tls"]["ja4"]
     assert "OK:" in str(diagnosis)
+
+
+def test_session_headers_mutation_and_content(base_url) -> None:
+    with Session(impersonate="chrome_133", headers={"x-init": "1"}, timeout=10) as session:
+        first = session.get(base_url + "/echo").json()
+        assert _header_values(first, "x-init") == ["1"]
+
+        session.headers["x-live"] = "2"
+        del session.headers["x-init"]
+        second = session.post(
+            base_url + "/echo",
+            content=b"raw-body",
+            referer=base_url + "/source",
+            headers={"content-type": "text/plain"},
+        ).json()
+
+    assert _header_values(second, "x-init") == []
+    assert _header_values(second, "x-live") == ["2"]
+    assert _header_values(second, "referer") == [base_url + "/source"]
+    assert base64.b64decode(second["body_b64"]) == b"raw-body"
+    # The content-type header the user supplied overrides any session default
+    # and sits where Chrome puts it, not appended at the end.
+    assert _header_values(second, "content-type") == ["text/plain"]
