@@ -2,10 +2,12 @@ package core
 
 import (
 	"context"
+	"crypto/x509"
 	"fmt"
 	"io"
 	"net"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +32,9 @@ type SessionConfig struct {
 	DisableHTTP2     bool        `json:"disable_http2"`
 	// DisableDefaultHeaders sends only what the caller asked for.
 	DisableDefaultHeaders bool `json:"disable_default_headers"`
+	// CACertFile is an optional PEM bundle used to verify servers instead of
+	// the system roots (like requests' verify="/path/to/ca.pem").
+	CACertFile string `json:"ca_cert"`
 }
 
 // Request is one HTTP call (CONTRACTS.md §1).
@@ -44,6 +49,10 @@ type Request struct {
 	Proxy          string      `json:"proxy"`
 	HTTPVersion    string      `json:"http_version"`
 	Stream         bool        `json:"stream"`
+	// OmitHeaders suppresses profile default headers for this request (for
+	// example sec-fetch-user after a redirect). User-supplied headers with the
+	// same name still win.
+	OmitHeaders []string `json:"omit_headers"`
 }
 
 // ConnInfo is what the TLS session actually negotiated.
@@ -75,6 +84,7 @@ type Session struct {
 	timeout        time.Duration
 	connectTimeout time.Duration
 	proxyURL       *url.URL
+	rootCAs        *x509.CertPool
 
 	headerOrder []string
 	defaults    [][2]string
@@ -168,6 +178,17 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		}
 		s.proxyURL = u
 	}
+	if strings.TrimSpace(cfg.CACertFile) != "" {
+		pem, rerr := os.ReadFile(cfg.CACertFile)
+		if rerr != nil {
+			return nil, &Error{Kind: "unknown", Msg: "ca_cert: " + rerr.Error()}
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, &Error{Kind: "unknown", Msg: "ca_cert: no PEM certificates in " + cfg.CACertFile}
+		}
+		s.rootCAs = pool
+	}
 
 	switch cfg.HTTPVersion {
 	case "1.1", "http/1.1":
@@ -214,6 +235,7 @@ func (s *Session) buildTransports() error {
 	utlsCfg := &utls.Config{
 		InsecureSkipVerify: !s.verify,
 		NextProtos:         p.ALPN,
+		RootCAs:            s.rootCAs,
 	}
 
 	s.h1 = &fhttp.Transport{

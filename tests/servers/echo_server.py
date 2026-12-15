@@ -43,7 +43,7 @@ import base64
 import json
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 MAX_BODY = 10 * 1024 * 1024  # 10 MiB, suficiente para tests
 
@@ -125,6 +125,21 @@ class EchoHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+
+        # /redirect-to?to=<url>: redirect anywhere (cross-origin header tests).
+        if path == "/redirect-to":
+            target = (parse_qs(parsed.query).get("to") or [""])[0]
+            status = 307 if self.command not in ("GET", "HEAD") else 302
+            self.send_response(status)
+            self.send_header("Location", target)
+            if self.command not in ("GET", "HEAD"):
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            return
 
         # /set-many: several Set-Cookie headers, including awkward values.
         if path == "/set-many":

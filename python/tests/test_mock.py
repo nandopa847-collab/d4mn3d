@@ -693,3 +693,144 @@ def test_cross_host_redirect_does_not_leak_credentials(monkeypatch: pytest.Monke
     assert "authorization" not in second_headers
     assert "cookie" not in second_headers
     assert second_headers.get("x-keep") == "1"
+
+
+# ---------------------------------------------------------------------------
+# per-hop redirect header coherence and per-request impersonation
+# ---------------------------------------------------------------------------
+def _capture_redirect(monkeypatch: pytest.MonkeyPatch, location: str, status: int = 302):
+    from tlsforge.models import Response
+
+    seen: list = []
+
+    def fake_once(self, method, url, *, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        seen.append((method, url, list(headers or []), data, dict(kwargs)))
+        if len(seen) == 1:
+            return Response(status, [("location", location)], b"", url, "HTTP/1.1")
+        return Response(200, [], b"ok", url, "HTTP/1.1")
+
+    session = Session(impersonate="chrome_133")
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+    return session, seen
+
+
+def test_same_origin_redirect_sets_referer_and_fetch_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, seen = _capture_redirect(monkeypatch, "/next?x=1#frag")
+    session.get(
+        "https://example.test/dir/page?a=b#frag",
+        headers={"authorization": "Bearer keep", "sec-fetch-user": "?1"},
+    )
+
+    assert len(seen) == 2
+    method, url, pairs, _, kwargs = seen[1]
+    headers = {name.lower(): value for name, value in pairs}
+    assert method == "GET"
+    assert url == "https://example.test/next?x=1#frag"
+    assert headers["referer"] == "https://example.test/dir/page?a=b"
+    assert headers["sec-fetch-site"] == "same-origin"
+    assert "sec-fetch-user" not in headers
+    assert "sec-fetch-user" in kwargs["omit_headers"]
+    # Same-origin keeps credentials.
+    assert headers["authorization"] == "Bearer keep"
+
+
+def test_cross_origin_redirect_strips_credentials_and_origins_referer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, seen = _capture_redirect(monkeypatch, "https://b.test/landing")
+    session.get(
+        "https://a.test/private/path?token=secret",
+        headers={
+            "authorization": "Bearer secret",
+            "cookie": "hand=1",
+            "origin": "https://a.test",
+            "x-keep": "1",
+        },
+    )
+
+    _, _, pairs, _, kwargs = seen[1]
+    headers = {name.lower(): value for name, value in pairs}
+    assert headers["referer"] == "https://a.test"
+    assert headers["sec-fetch-site"] == "cross-site"
+    assert "authorization" not in headers
+    assert "cookie" not in headers
+    assert "origin" not in headers
+    assert headers["x-keep"] == "1"
+    assert "sec-fetch-user" in kwargs["omit_headers"]
+
+
+def test_same_site_redirect_uses_same_site(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, seen = _capture_redirect(monkeypatch, "https://app.example.test/next")
+    session.get("https://www.example.test/start")
+
+    _, _, pairs, _, _ = seen[1]
+    headers = {name.lower(): value for name, value in pairs}
+    assert headers["sec-fetch-site"] == "same-site"
+    assert headers["referer"] == "https://www.example.test"
+
+
+def test_307_preserves_method_body_and_sets_cross_origin_origin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session, seen = _capture_redirect(monkeypatch, "https://b.test/upload", status=307)
+    session.post(
+        "https://a.test/start",
+        data=b"payload",
+        headers={"content-type": "text/plain", "origin": "https://a.test"},
+    )
+
+    method, _, pairs, data, _ = seen[1]
+    headers = {name.lower(): value for name, value in pairs}
+    assert method == "POST"
+    assert data == b"payload"
+    assert headers["content-type"] == "text/plain"
+    assert headers["origin"] == "https://b.test"
+    assert headers["referer"] == "https://a.test"
+
+
+def test_303_post_becomes_get_and_drops_body_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    session, seen = _capture_redirect(monkeypatch, "/done", status=303)
+    session.post(
+        "https://example.test/start",
+        data=b"payload",
+        headers={"content-type": "application/json", "content-length": "7"},
+    )
+
+    method, _, pairs, data, _ = seen[1]
+    headers = {name.lower(): value for name, value in pairs}
+    assert method == "GET"
+    assert data == b""
+    assert "content-type" not in headers
+    assert "content-length" not in headers
+    assert "origin" not in headers
+
+
+def test_per_request_impersonate_uses_cached_alternate_handle(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list = []
+
+    with Session(impersonate="chrome_133") as session:
+        original_new = session._lib.session_new
+        original_close = session._lib.session_close
+        closed: list = []
+
+        def tracking_new(config):
+            created.append(config.get("profile"))
+            return original_new(config)
+
+        def tracking_close(handle):
+            closed.append(handle)
+            return original_close(handle)
+
+        monkeypatch.setattr(session._lib, "session_new", tracking_new)
+        monkeypatch.setattr(session._lib, "session_close", tracking_close)
+
+        session.get("https://example.test/echo", impersonate="firefox_120")
+        session.get("https://example.test/echo", impersonate="firefox_120")
+        session.get("https://example.test/echo")
+
+        # Alternate profiles are created once and cached; the session default
+        # handle is used for requests without an override.
+        assert created == ["firefox_120"]
+        assert len(session._alt_handles) == 1
+
+    assert len(closed) >= 2

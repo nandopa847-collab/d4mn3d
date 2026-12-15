@@ -15,7 +15,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
 from ._ffi import _Lib, get_lib
-from .cookies import CookieJar
+from .cookies import CookieJar, registrable_domain
 from .exceptions import TlsForgeConnectError, TlsForgeError, TlsForgeRedirectError, TlsForgeTimeout
 from .models import Response
 from .solver import Challenge, Solution, as_solver, detect_challenge, normalize_solution
@@ -89,6 +89,111 @@ def _apply_params(url: str, params: Any) -> str:
 
 
 _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
+
+
+def _url_origin(url: str) -> str:
+    """``scheme://host[:port]`` with default ports omitted; "" if invalid."""
+
+    try:
+        parts = urlsplit(url)
+        scheme = (parts.scheme or "").lower()
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return ""
+    if not scheme or not host:
+        return ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    if port is not None and not default:
+        return f"{scheme}://{host}:{port}"
+    return f"{scheme}://{host}"
+
+
+def _url_authority(url: str) -> str:
+    """``host[:port]`` with default ports omitted (the HTTP Host authority)."""
+
+    try:
+        parts = urlsplit(url)
+        scheme = (parts.scheme or "").lower()
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return ""
+    if not host:
+        return ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default = (scheme == "http" and port == 80) or (scheme == "https" and port == 443)
+    if port is not None and not default:
+        return f"{host}:{port}"
+    return host
+
+
+def _fetch_site(from_url: str, to_url: str) -> str:
+    if _url_origin(from_url) and _url_origin(from_url) == _url_origin(to_url):
+        return "same-origin"
+    try:
+        a, b = urlsplit(from_url), urlsplit(to_url)
+    except ValueError:
+        return "cross-site"
+    if (
+        (a.scheme or "").lower() == (b.scheme or "").lower()
+        and a.hostname
+        and b.hostname
+        and registrable_domain(a.hostname) == registrable_domain(b.hostname)
+    ):
+        return "same-site"
+    return "cross-site"
+
+
+def _referer_for(current_url: str, next_url: str) -> str:
+    """Referer a browser sends under the default strict-origin-when-cross-origin policy."""
+
+    try:
+        parts = urlsplit(current_url)
+    except ValueError:
+        return ""
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    if scheme not in ("http", "https") or not host:
+        return ""
+    if _url_origin(current_url) != _url_origin(next_url):
+        return _url_origin(current_url)
+    authority = _url_authority(current_url)
+    return urlunsplit((scheme, authority, parts.path or "/", parts.query, ""))
+
+
+def _set_header(pairs: _HeaderPairs, name: str, value: str) -> _HeaderPairs:
+    low = name.lower()
+    out: _HeaderPairs = []
+    placed = False
+    for key, val in pairs:
+        if key.lower() == low:
+            if not placed:
+                out.append((name, value))
+                placed = True
+            continue
+        out.append((key, val))
+    if not placed:
+        out.append((name, value))
+    return out
+
+
+def _drop_headers(pairs: _HeaderPairs, *names: str) -> _HeaderPairs:
+    wanted = {name.lower() for name in names}
+    return [(key, val) for key, val in pairs if key.lower() not in wanted]
+
+
+def _profile_uses_fetch_headers(profile: str) -> bool:
+    """Whether the profile's default headers include Sec-Fetch-* navigation fields."""
+
+    key = str(profile or "").strip().lower().replace("-", "_")
+    families = ("chrome", "firefox", "safari", "opera", "brave", "edge")
+    if key in families or key in ("ios", "ipad", "default"):
+        return True
+    return key.startswith(families)
 
 
 def _basic_auth(auth: Any) -> str:
@@ -271,6 +376,7 @@ class Session:
         self.http_version = _normalize_http_version(http_version)
         self.verify = bool(verify)
         self.default_headers = bool(default_headers)
+        self._uses_fetch_headers = _profile_uses_fetch_headers(self.impersonate)
         self._default_pairs = _headers_to_pairs(headers)
         self.headers: Dict[str, Any] = {
             name: value for name, value in self._default_pairs
@@ -279,6 +385,8 @@ class Session:
         self._solver = as_solver(solver)
         self._closed = False
         self._handle: Optional[int] = None
+        self._alt_handles: Dict[str, int] = {}
+        self._base_config: Dict[str, Any] = {}
 
         connect_timeout = kwargs.pop("connect_timeout", None)
         if isinstance(timeout, (tuple, list)):
@@ -311,6 +419,7 @@ class Session:
         # ignores fields it does not know.
         config.update(kwargs)
 
+        self._base_config = dict(config)
         self._handle = self._lib.session_new(config)
 
     # -- request ------------------------------------------------------
@@ -331,6 +440,7 @@ class Session:
         files: Any = None,
         retries: Optional[int] = None,
         retry_delay: Optional[float] = None,
+        impersonate: Optional[str] = None,
         **kwargs: Any,
     ) -> Response:
         """Perform one request, following redirects and clearing challenges.
@@ -384,6 +494,7 @@ class Session:
                     max_redirects=max_redirects,
                     http_version=request_http_version,
                     cookies_extra=extra_cookies,
+                    impersonate=impersonate,
                     **kwargs,
                 )
                 break
@@ -425,6 +536,7 @@ class Session:
             max_redirects=max_redirects,
             http_version=request_http_version,
             cookies_extra=extra_cookies,
+            impersonate=impersonate,
             **kwargs,
         )
 
@@ -442,6 +554,7 @@ class Session:
         max_redirects: int,
         http_version: Optional[str],
         cookies_extra: Optional[List[Tuple[str, str]]],
+        impersonate: Optional[str] = None,
         **kwargs: Any,
     ) -> Response:
         started = time.perf_counter()
@@ -450,6 +563,12 @@ class Session:
         current_url = url
         current_body = body
         current_headers = list(headers)
+        active_cookies = cookies_extra
+        omit_headers: List[str] = []
+
+        browser_headers = self.default_headers and self._uses_fetch_headers
+        if any(name.lower().startswith("sec-fetch-") for name, _ in headers):
+            browser_headers = True
 
         while True:
             response = self._request_once(
@@ -460,7 +579,9 @@ class Session:
                 timeout=timeout,
                 proxy=proxy,
                 http_version=http_version,
-                cookies_extra=cookies_extra,
+                cookies_extra=active_cookies,
+                impersonate=impersonate,
+                omit_headers=omit_headers,
                 **kwargs,
             )
 
@@ -492,39 +613,75 @@ class Session:
                 response._content = b""
             history.append(response)
 
-            next_url = urljoin(response.url or current_url, str(location))
-            if (
-                urlsplit(current_url).scheme == "https"
-                and urlsplit(next_url).scheme == "http"
-            ):
+            last_url = response.url or current_url
+            next_url = urljoin(last_url, str(location))
+            last_parts, next_parts = urlsplit(last_url), urlsplit(next_url)
+            if last_parts.scheme == "https" and next_parts.scheme == "http":
                 raise TlsForgeRedirectError(
                     "refusing https -> http redirect", url=next_url
                 )
 
-            old_host = (urlsplit(current_url).hostname or "").lower()
-            new_host = (urlsplit(next_url).hostname or "").lower()
-            if old_host != new_host:
+            old_origin = _url_origin(last_url)
+            new_origin = _url_origin(next_url)
+            cross_origin = old_origin != new_origin
+            hop_omit: List[str] = []
+
+            if cross_origin:
                 # Never forward credentials or a hand-written Cookie header to
-                # another origin; jar cookies are recomputed for the new host.
-                current_headers = [
-                    (name, value)
-                    for name, value in current_headers
-                    if name.lower()
-                    not in ("authorization", "proxy-authorization", "cookie")
-                ]
+                # another origin; jar cookies are recomputed for the new host
+                # and per-request cookies only belong to the original origin.
+                current_headers = _drop_headers(
+                    current_headers,
+                    "authorization",
+                    "proxy-authorization",
+                    "cookie",
+                    "host",
+                )
+                active_cookies = None
+                for default_name in ("authorization", "proxy-authorization", "cookie"):
+                    if _has_header(self._default_pairs, default_name):
+                        hop_omit.append(default_name)
+            elif _url_authority(last_url) != _url_authority(next_url):
+                current_headers = _drop_headers(current_headers, "host")
 
             status = response.status_code
+            next_method = current_method
             if status == 303 or (
                 status in (301, 302) and current_method not in ("GET", "HEAD")
             ):
-                current_method = "HEAD" if current_method == "HEAD" else "GET"
-                current_body = b""
-                current_headers = [
-                    (name, value)
-                    for name, value in current_headers
-                    if name.lower() not in ("content-type", "content-length")
-                ]
+                next_method = "HEAD" if current_method == "HEAD" else "GET"
+                if next_method in ("GET", "HEAD"):
+                    current_body = b""
+                    current_headers = _drop_headers(
+                        current_headers, "content-type", "content-length"
+                    )
+
+            if browser_headers:
+                # A browser recomputes these on every hop: the previous default
+                # "sec-fetch-site: none" or "sec-fetch-user: ?1" would be a
+                # fingerprint mismatch.
+                current_headers = _set_header(
+                    current_headers,
+                    "sec-fetch-site",
+                    _fetch_site(last_url, next_url),
+                )
+                current_headers = _drop_headers(current_headers, "sec-fetch-user")
+                hop_omit.append("sec-fetch-user")
+
+                referer = _referer_for(last_url, next_url)
+                if referer:
+                    current_headers = _set_header(current_headers, "referer", referer)
+
+                if next_method not in ("GET", "HEAD") and new_origin:
+                    current_headers = _set_header(
+                        current_headers, "origin", new_origin
+                    )
+                else:
+                    current_headers = _drop_headers(current_headers, "origin")
+
+            current_method = next_method
             current_url = next_url
+            omit_headers = hop_omit
 
     def _install_solution(self, solution: Solution, challenge: Challenge) -> None:
         host = (urlsplit(challenge.url).hostname or "").lower()
@@ -549,6 +706,8 @@ class Session:
         proxy: Optional[str] = None,
         http_version: Optional[str] = None,
         cookies_extra: Optional[List[Tuple[str, str]]] = None,
+        impersonate: Optional[str] = None,
+        omit_headers: Optional[List[str]] = None,
         **kwargs: Any,
     ) -> Response:
         if self._closed or self._handle is None:
@@ -556,9 +715,11 @@ class Session:
 
         pairs = _headers_to_pairs(headers)
         body = data or b""
+        omit = [str(name).lower() for name in (omit_headers or ())]
+        omit_set = set(omit)
 
-        if not _has_header(pairs, "cookie") and not _has_header(
-            self._default_pairs, "cookie"
+        if not _has_header(pairs, "cookie") and (
+            "cookie" in omit_set or not _has_header(self._default_pairs, "cookie")
         ):
             jar_pairs = self.cookies.pairs_for(url)
             extra_pairs = list(cookies_extra or ())
@@ -587,10 +748,13 @@ class Session:
             ),
             "stream": True,
         }
+        if omit:
+            payload["omit_headers"] = omit
         # Forward-compatible: unknown per-request kwargs go to the bridge.
         payload.update(kwargs)
 
-        handle = self._lib.request(self._handle, payload)
+        native_handle = self._handle_for(impersonate)
+        handle = self._lib.request(native_handle, payload)
         try:
             status = self._lib.response_status(handle)
             raw_headers = self._lib.response_headers(handle)
@@ -638,14 +802,36 @@ class Session:
     def options(self, url: str, **kwargs: Any) -> Response:
         return self.request("OPTIONS", url, **kwargs)
 
+    def _handle_for(self, profile: Optional[str]) -> int:
+        """Native handle for ``profile`` (cached), or the session's own handle."""
+
+        if not profile or str(profile).strip().lower() == self.impersonate.strip().lower():
+            if self._handle is None:
+                raise TlsForgeError("session is closed")
+            return self._handle
+        key = str(profile).strip().lower()
+        cached = self._alt_handles.get(key)
+        if cached is not None:
+            return cached
+        config = dict(self._base_config)
+        config["profile"] = str(profile)
+        handle = self._lib.session_new(config)
+        self._alt_handles[key] = handle
+        return handle
+
     # -- lifecycle ----------------------------------------------------
     def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        handles = list(self._alt_handles.values())
+        self._alt_handles.clear()
         handle, self._handle = self._handle, None
         if handle:
-            self._lib.session_close(handle)
+            handles.append(handle)
+        for item in handles:
+            if item:
+                self._lib.session_close(item)
 
     @property
     def closed(self) -> bool:

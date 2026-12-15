@@ -408,10 +408,10 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 		{"accept-language", "en-US,en;q=0.9"},
 	}
 	order := []string{
-		"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+		"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform", "origin",
 		"upgrade-insecure-requests", "user-agent", "accept",
 		"sec-fetch-site", "sec-fetch-mode", "sec-fetch-user", "sec-fetch-dest",
-		"accept-encoding", "accept-language",
+		"referer", "accept-encoding", "accept-language",
 	}
 	if major >= 123 {
 		pairs[len(pairs)-2][1] = "gzip, deflate, br, zstd"
@@ -425,43 +425,39 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 
 // secCHUA builds the sec-ch-ua value Chrome sends for a major version.
 //
-// The GREASE brand name and version are Chrome's deterministic algorithm:
-// version = {"8","99","24"}[major % 3]; name = "Not" + c[major%11] + "A" +
-// c[(major+1)%11] + "Brand".  The order of the three brands is taken from
-// captured traffic where known (it changes per major version), with the
-// common modern order as fallback.
+// Chrome's algorithm (components/embedder_support/user_agent_utils.cc) builds
+// the base list [GREASE brand, Chromium, product] and then permutes it with a
+// stable permutation seeded by the major version.  Reproducing the algorithm
+// instead of a per-version table keeps every future Chrome version exact:
+//
+//	version = {"8","99","24"}[major % 3]
+//	name    = "Not" + c[major % 11] + "A" + c[(major+1) % 11] + "Brand"
+//	shuffled[orders[major % 6][i]] = base[i]
 func secCHUA(product string, major int) string {
 	chars := []byte{' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'}
 	gver := []string{"8", "99", "24"}[major%3]
 	grease := "Not" + string(chars[major%11]) + "A" + string(chars[(major+1)%11]) + "Brand"
 
-	brands := map[string]string{
-		"grease":   fmt.Sprintf(`"%s";v="%s"`, grease, gver),
-		"chromium": fmt.Sprintf(`"Chromium";v="%d"`, major),
-		"product":  fmt.Sprintf(`"%s";v="%d"`, product, major),
+	base := []string{
+		fmt.Sprintf(`"%s";v="%s"`, grease, gver),
+		fmt.Sprintf(`"Chromium";v="%d"`, major),
+		fmt.Sprintf(`"%s";v="%d"`, product, major),
 	}
-	order := []string{"chromium", "grease", "product"}
-	if product == "Google Chrome" {
-		switch major {
-		case 120, 150:
-			order = []string{"grease", "chromium", "product"}
-		case 124, 136, 142:
-			order = []string{"chromium", "product", "grease"}
-		case 131:
-			order = []string{"product", "chromium", "grease"}
-		case 146:
-			order = []string{"chromium", "grease", "product"}
-		case 151:
-			order = []string{"grease", "product", "chromium"}
-		case 152:
-			order = []string{"chromium", "grease", "product"}
-		}
-	} else {
-		order = []string{"grease", "chromium", "product"}
+
+	if product != "Google Chrome" {
+		// Branded Chromium derivatives add their own brand; keep the
+		// conventional order for them until each has a captured baseline.
+		return strings.Join([]string{base[0], base[1], base[2]}, ", ")
 	}
-	out := make([]string, 0, 3)
-	for _, key := range order {
-		out = append(out, brands[key])
+
+	orders := [6][3]int{
+		{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
+		{1, 2, 0}, {2, 0, 1}, {2, 1, 0},
+	}
+	order := orders[major%6]
+	out := make([]string, 3)
+	for i := 0; i < 3; i++ {
+		out[order[i]] = base[i]
 	}
 	return strings.Join(out, ", ")
 }

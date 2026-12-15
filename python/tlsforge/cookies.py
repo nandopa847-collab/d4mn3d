@@ -36,6 +36,7 @@ __all__ = [
     "ParsedSetCookie",
     "parse_set_cookie",
     "parse_cookie_date",
+    "registrable_domain",
 ]
 
 # RFC 2616 token separators: not allowed in a cookie name.
@@ -175,6 +176,28 @@ def _ascii_domain(domain: str) -> str:
         return domain.encode("idna").decode("ascii")
     except (UnicodeError, ValueError):
         return domain
+
+
+def registrable_domain(host: str) -> str:
+    """Return the eTLD+1 ("site") for ``host``, using the bundled PSL.
+
+    IPs and single-label hosts are returned as-is.  Used for ``SameSite`` /
+    ``Sec-Fetch-Site`` decisions, which are site-scoped, not origin-scoped.
+    """
+
+    host = _ascii_domain((host or "").strip(".").lower())
+    if not host or "." not in host or _is_ip(host):
+        return host
+    labels = host.split(".")
+    psl = _PublicSuffixList.get()
+    suffix_len = 1
+    for i in range(len(labels)):
+        suffix = ".".join(labels[i:])
+        if psl.is_public_suffix(suffix):
+            suffix_len = max(suffix_len, len(labels) - i)
+    if suffix_len >= len(labels):
+        return host
+    return ".".join(labels[-(suffix_len + 1):])
 
 
 # ---------------------------------------------------------------------------

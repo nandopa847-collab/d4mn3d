@@ -113,7 +113,7 @@ func (s *Session) Do(req Request) (resp *Response, err error) {
 		}
 	}
 
-	s.applyHeaders(freq, req.Headers)
+	s.applyHeaders(freq, req.Headers, req.OmitHeaders)
 
 	allow := true
 	if req.AllowRedirects != nil {
@@ -190,9 +190,17 @@ func (s *Session) requestMode(v string) string {
 
 // applyHeaders puts the profile's canonical order first, with user values
 // replacing defaults in place. Unknown user headers go last, in their order.
-func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string) {
+func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string, omit ...[]string) {
 	userVals := make(map[string][]string, len(headers))
 	userOrder := make([]string, 0, len(headers))
+	omitted := make(map[string]bool)
+	for _, list := range omit {
+		for _, name := range list {
+			if n := strings.ToLower(strings.TrimSpace(name)); n != "" {
+				omitted[n] = true
+			}
+		}
+	}
 	for _, kv := range headers {
 		if len(kv) < 2 {
 			continue
@@ -217,7 +225,11 @@ func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string) {
 		if len(kv) < 2 {
 			continue
 		}
-		defaults[strings.ToLower(kv[0])] = []string{kv[1]}
+		name := strings.ToLower(kv[0])
+		if omitted[name] {
+			continue
+		}
+		defaults[name] = []string{kv[1]}
 	}
 
 	hdr := fhttp.Header{}
@@ -232,7 +244,7 @@ func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string) {
 			order = append(order, name)
 			continue
 		}
-		if vals, ok := defaults[name]; ok {
+		if vals, ok := defaults[name]; ok && !omitted[name] {
 			hdr[canonHeader(name)] = vals
 			order = append(order, name)
 		}
@@ -249,7 +261,7 @@ func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string) {
 
 	for _, kv := range s.defaults {
 		name := strings.ToLower(kv[0])
-		if used[name] || hdr[canonHeader(name)] != nil {
+		if used[name] || omitted[name] || hdr[canonHeader(name)] != nil {
 			continue
 		}
 		hdr[canonHeader(name)] = []string{kv[1]}

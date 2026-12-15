@@ -69,6 +69,44 @@ def test_redirects_are_followed_with_history(base_url) -> None:
     assert response.elapsed is not None
 
 
+def test_redirect_hop_headers_match_a_browser(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        response = session.get(base_url + "/redirect/2")
+        payload = response.json()
+
+    headers = {name.lower(): value for name, value in payload["headers"]}
+    assert headers["referer"] == base_url + "/redirect/1"
+    assert headers["sec-fetch-site"] == "same-origin"
+    assert headers["sec-fetch-mode"] == "navigate"
+    assert "sec-fetch-user" not in headers
+    # Referer stays in Chrome's canonical position, not appended last.
+    names = _header_names(payload)
+    assert names.index("referer") > names.index("sec-fetch-dest")
+    assert names.index("referer") < names.index("accept-encoding")
+
+
+def test_cross_origin_redirect_headers(base_url, monkeypatch) -> None:
+    host, port = base_url.rsplit(":", 1)[0].split("://")[1], base_url.rsplit(":", 1)[1]
+    target = "http://localhost:%s/echo" % port
+    if host == "localhost":  # pragma: no cover
+        target = "http://127.0.0.1:%s/echo" % port
+    monkeypatch.delenv("HTTP_PROXY", raising=False)
+    monkeypatch.delenv("HTTPS_PROXY", raising=False)
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        response = session.get(
+            base_url + "/redirect-to?to=" + target,
+            headers={"authorization": "Bearer x", "cookie": "hand=1"},
+        )
+        payload = response.json()
+
+    headers = {name.lower(): value for name, value in payload["headers"]}
+    assert headers["referer"] == base_url
+    assert headers["sec-fetch-site"] == "cross-site"
+    assert "authorization" not in headers
+    assert "cookie" not in headers
+    assert "sec-fetch-user" not in headers
+
+
 def test_allow_redirects_false_returns_the_hop(base_url) -> None:
     with Session(impersonate="chrome_133", timeout=10) as session:
         response = session.get(base_url + "/redirect/2", allow_redirects=False)
