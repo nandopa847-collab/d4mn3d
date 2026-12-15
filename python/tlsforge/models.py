@@ -8,6 +8,7 @@ import re
 from collections.abc import Mapping
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
+from .cookies import parse_set_cookie
 from .exceptions import HTTPError, TlsForgeError
 
 __all__ = ["CaseInsensitiveHeaders", "Response"]
@@ -126,6 +127,8 @@ class Response:
         http_version: str = "",
         conn_info: Optional[Dict[str, Any]] = None,
         *,
+        history: Optional[Sequence["Response"]] = None,
+        elapsed: Any = None,
         _lib: Any = None,
         _handle: Optional[int] = None,
     ) -> None:
@@ -137,6 +140,10 @@ class Response:
         self.url = url or ""
         self.http_version = http_version or ""
         self.conn_info: Dict[str, Any] = dict(conn_info or {})
+        #: Responses followed before reaching this one (oldest first).
+        self.history: List["Response"] = list(history or [])
+        #: Wall-clock time spent on the whole chain.
+        self.elapsed = elapsed
 
         self._lib = _lib
         self._handle = _handle
@@ -181,6 +188,38 @@ class Response:
 
     def json(self, **kwargs: Any) -> Any:
         return _json.loads(self.text, **kwargs)
+
+    @property
+    def cookies(self) -> Dict[str, str]:
+        """Cookies set by this response, as ``name -> value``.
+
+        Parsed with the same browser-grade parser the jar uses, so quoted
+        values, ``=`` inside values and several ``Set-Cookie`` headers all work.
+        """
+
+        out: Dict[str, str] = {}
+        for name, value in self.raw_headers:
+            if name.lower() != "set-cookie":
+                continue
+            parsed = parse_set_cookie(value)
+            if parsed is not None:
+                out[parsed.name] = parsed.value
+        return out
+
+    def iter_lines(self, chunk_size: int = 8192) -> Iterator[bytes]:
+        """Yield the body line by line (without the trailing newline)."""
+
+        pending = b""
+        for chunk in self.iter_content(chunk_size):
+            pending += chunk
+            while True:
+                index = pending.find(b"\n")
+                if index < 0:
+                    break
+                line, pending = pending[:index], pending[index + 1 :]
+                yield line.rstrip(b"\r")
+        if pending:
+            yield pending.rstrip(b"\r")
 
     def iter_content(self, chunk_size: int = 8192) -> Iterator[bytes]:
         """Yield the body in chunks; closes the native reader at the end."""

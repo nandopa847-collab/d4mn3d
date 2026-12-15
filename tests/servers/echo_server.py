@@ -111,6 +111,73 @@ class EchoHandler(BaseHTTPRequestHandler):
             return
 
         parsed = urlsplit(self.path)
+        path = parsed.path
+
+        # /redirect/<n>: 302 chain ending at /redirect/0 (JSON echo).
+        if path.startswith("/redirect/"):
+            try:
+                remaining = int(path.rsplit("/", 1)[1])
+            except ValueError:
+                remaining = 0
+            if remaining > 0:
+                self.send_response(302)
+                self.send_header("Location", "/redirect/%d" % (remaining - 1))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+        # /set-many: several Set-Cookie headers, including awkward values.
+        if path == "/set-many":
+            cookies = [
+                "a=1; Path=/",
+                'weird="x y"; Path=/',
+                "jwt=k=v==; Path=/",
+                "scoped=1; Path=/echo",
+            ]
+            self.send_response(200)
+            for cookie in cookies:
+                self.send_header("Set-Cookie", cookie)
+            body = b"cookies set"
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
+
+        # /redirect-cookie: a 302 that also sets cookies on the way out.
+        if path == "/redirect-cookie":
+            self.send_response(302)
+            self.send_header("Location", "/echo")
+            self.send_header("Set-Cookie", "hop=1; Path=/")
+            self.send_header("Set-Cookie", 'hopq="a b"; Path=/')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+
+        # /delete-cookie: removes "a" (set by /set-many) from the jar.
+        if path == "/delete-cookie":
+            self.send_response(200)
+            self.send_header("Set-Cookie", "a=; Max-Age=0; Path=/")
+            body = b"deleted"
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
+
+        # /set-cookie: installs a cookie so the client jar can be exercised.
+        if path == "/set-cookie":
+            self.send_response(200)
+            self.send_header("Set-Cookie", "sid=abc123; Path=/; HttpOnly")
+            body = b"cookie set"
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+            return
+
         headers = [[name, value] for name, value in self.headers.raw_items()]
         server_host, server_port = self.server.server_address[:2]
 

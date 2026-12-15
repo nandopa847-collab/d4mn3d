@@ -191,12 +191,14 @@ def test_request_options_reach_the_bridge() -> None:
         )
         sent = _sent_request(response)
 
-        assert sent["allow_redirects"] is False
-        assert sent["max_redirects"] == 3
         assert sent["timeout_ms"] == 1500
         assert sent["http_version"] == "1.1"
         assert sent["proxy"] == "http://127.0.0.1:9999"
-        assert sent["stream"] is False
+        # The Python layer follows redirects itself (for `.history`), so the
+        # bridge is always told not to follow and the body is read lazily.
+        assert sent["allow_redirects"] is False
+        assert sent["max_redirects"] == 0
+        assert sent["stream"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -465,3 +467,229 @@ def test_stream_skips_solver(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert response.status_code == 403
     assert len(calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# redirects in Python (for .history/.elapsed), auth, cookies, files, retries
+# ---------------------------------------------------------------------------
+def test_redirects_are_followed_with_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    hops: list = []
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        hops.append((method, url))
+        if url.endswith("/old"):
+            return Response(
+                302,
+                [("location", "/new"), ("set-cookie", "hop=1; Path=/")],
+                b"",
+                url,
+                "HTTP/1.1",
+            )
+        return Response(200, [], b"final", url, "HTTP/1.1")
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    response = session.get("https://example.test/old")
+
+    assert response.status_code == 200
+    assert response.content == b"final"
+    assert [hop.status_code for hop in response.history] == [302]
+    assert response.history[0].headers["location"] == "/new"
+    assert hops == [
+        ("GET", "https://example.test/old"),
+        ("GET", "https://example.test/new"),
+    ]
+    assert response.elapsed is not None
+
+
+def test_post_302_becomes_get_without_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    seen: list = []
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        seen.append((method, data))
+        if len(seen) == 1:
+            return Response(
+                302, [("location", "https://example.test/next")], b"", url, "HTTP/1.1"
+            )
+        return Response(200, [], b"ok", url, "HTTP/1.1")
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    response = session.post("https://example.test/start", data={"a": "1"})
+
+    assert response.status_code == 200
+    assert seen[1][0] == "GET"
+    assert seen[1][1] == b""
+
+
+def test_redirect_limit_is_enforced_in_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        return Response(302, [("location", "/again")], b"", url, "HTTP/1.1")
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    with pytest.raises(TlsForgeRedirectError):
+        session.get("https://example.test/loop", max_redirects=3)
+
+
+def test_https_to_http_redirect_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        return Response(
+            302, [("location", "http://example.test/plain")], b"", url, "HTTP/1.1"
+        )
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    with pytest.raises(TlsForgeRedirectError):
+        session.get("https://example.test/secure")
+
+
+def test_allow_redirects_false_returns_the_hop(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        return Response(
+            301, [("location", "https://example.test/elsewhere")], b"", url, "HTTP/1.1"
+        )
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    response = session.get("https://example.test/here", allow_redirects=False)
+
+    assert response.status_code == 301
+    assert response.history == []
+
+
+def test_multipart_files_and_fields() -> None:
+    with Session() as session:
+        response = session.post(
+            "https://example.test/echo",
+            data={"field": "value"},
+            files={"upload": ("hello.txt", b"hola", "text/plain")},
+        )
+        sent = _sent_request(response)
+
+        content_type = _header_values(sent["headers"], "content-type")[0]
+        assert content_type.startswith("multipart/form-data; boundary=")
+        boundary = content_type.split("boundary=", 1)[1]
+        body = base64.b64decode(sent["body_b64"])
+
+        assert f"--{boundary}".encode() in body
+        assert b'name="field"' in body and b"value" in body
+        assert b'filename="hello.txt"' in body
+        assert b"Content-Type: text/plain" in body
+        assert body.rstrip().endswith(f"--{boundary}--".encode())
+
+
+def test_multipart_guesses_content_type_and_reads_files(tmp_path) -> None:
+    path = tmp_path / "note.json"
+    path.write_bytes(b'{"ok":true}')
+
+    with Session() as session, open(path, "rb") as handle:
+        response = session.post(
+            "https://example.test/echo",
+            files={"doc": handle},
+        )
+        sent = _sent_request(response)
+        body = base64.b64decode(sent["body_b64"])
+
+        assert b'filename="note.json"' in body
+        assert b"Content-Type: application/json" in body
+        assert b'{"ok":true}' in body
+
+
+def test_basic_auth_and_per_request_cookies() -> None:
+    with Session() as session:
+        response = session.get(
+            "https://example.test/echo",
+            auth=("user", "pw"),
+            cookies={"k": "v"},
+        )
+        sent = _sent_request(response)
+
+        assert _header_values(sent["headers"], "authorization") == [
+            "Basic dXNlcjpwdw=="
+        ]
+        assert _header_values(sent["headers"], "cookie") == ["k=v"]
+
+
+def test_retries_connect_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    calls: list = []
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(url)
+        if len(calls) < 3:
+            raise TlsForgeConnectError("connection refused")
+        return Response(200, [], b"ok", url, "HTTP/1.1")
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    response = session.get("https://example.test/flaky", retries=2)
+
+    assert response.status_code == 200
+    assert len(calls) == 3
+
+    calls.clear()
+    with pytest.raises(TlsForgeConnectError):
+        session.get("https://example.test/dead", retries=1)
+    assert len(calls) == 2
+
+
+def test_post_is_not_retried_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(method)
+        raise TlsForgeTimeout("timed out")
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    with pytest.raises(TlsForgeTimeout):
+        session.post("https://example.test/pay", data={"x": "1"}, retries=3)
+
+    assert calls == ["POST"]
+
+
+def test_cross_host_redirect_does_not_leak_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tlsforge.models import Response
+
+    seen: list = []
+
+    def fake_once(self, method, url, *, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        seen.append((url, list(headers or [])))
+        if url.startswith("https://a.test/"):
+            return Response(
+                302, [("location", "https://b.test/next")], b"", url, "HTTP/1.1"
+            )
+        return Response(200, [], b"ok", url, "HTTP/1.1")
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    session.get(
+        "https://a.test/start",
+        headers={"authorization": "Bearer secret", "cookie": "hand=1", "x-keep": "1"},
+    )
+
+    assert len(seen) == 2
+    second_headers = {name.lower(): value for name, value in seen[1][1]}
+    assert "authorization" not in second_headers
+    assert "cookie" not in second_headers
+    assert second_headers.get("x-keep") == "1"

@@ -59,8 +59,57 @@ s.close()
 - `json=` envía UTF-8 y añade `content-type: application/json` si no lo pusiste.
 - `data=` con dict / lista de pares se envía como
   `application/x-www-form-urlencoded`; `bytes` y `str` van tal cual.
-- Las cookies se guardan por sesión (leyendo `Set-Cookie`) y se envían en la
-  siguiente petición salvo que pongas tu propia cabecera `cookie`.
+- Las cookies se guardan por sesión en un jar con reglas de navegador
+  (`tlsforge/cookies.py`): domain/path, `Secure`, `Expires`/`Max-Age`,
+  `__Host-`/`__Secure-`, sufijos públicos, orden de envío como Chromium.
+  `session.cookies` es dict-like (`set`, `get`, `get_dict`, `update`,
+  `delete`, `clear`, `to_list`).
+
+### Subidas, auth, reintentos y redirecciones
+
+```python
+r = s.post("https://example.com/upload",
+           data={"field": "value"},
+           files={"doc": ("informe.pdf", pdf_bytes, "application/pdf")})
+r = s.get("https://example.com/private", auth=("user", "pass"))
+r = s.get("https://example.com/flaky", retries=2, retry_delay=0.5)
+r = s.get("https://example.com/old")
+
+print(r.history)      # respuestas 3xx seguidas, en orden
+print(r.elapsed)      # tiempo total de la cadena
+print(r.cookies)      # cookies que puso esta respuesta
+```
+
+- `files=` construye `multipart/form-data` (dict o lista de pares; valor
+  `(nombre, datos[, content-type])`, un fichero abierto o `bytes`). Si no das
+  content-type, se adivina por la extensión.
+- `auth=(user, pass)` o `auth="user:pass"` → `Authorization: Basic ...`.
+- `cookies=` añade cookies solo a esa petición; si una tiene el mismo nombre
+  que una del jar, la de la petición gana. Una cabecera `cookie` explícita
+  reemplaza al jar entero.
+- `retries=` reintenta errores de conexión en cualquier método y timeouts solo
+  en métodos idempotentes; `retry_delay` es la espera base (crece por intento).
+- Las redirecciones se siguen en Python (301/302/303/307/308, con el cambio de
+  método que hace un navegador), así `history` y `elapsed` son exactos. Las
+  cookies que llegan en un salto (`Set-Cookie` con 302) se instalan antes del
+  siguiente. Un salto `https -> http` se rechaza con `TlsForgeRedirectError`, y
+  al cambiar de host se descartan `authorization` y `cookie` manuales.
+- `max_redirects=` limita la cadena (10 por defecto).
+- `default_headers=False` no envía las cabeceras del perfil: mandas solo las tuyas.
+
+### Estilo curl_cffi
+
+```python
+from tlsforge import requests
+
+r = requests.get("https://tls.peet.ws/api/all", impersonate="chrome")
+print(r.json()["tls"]["ja3_hash"])
+```
+
+Cada llamada abre y cierra su propia sesión (como `requests.api`); usa
+`Session` si quieres reutilizar conexiones. Los nombres tipo curl_cffi también
+valen: `chrome120`, `chrome133`, `safari15_5`, `firefox133`, además de
+`chrome`, `firefox`, `safari`, `ios`.
 
 ### Async
 
@@ -140,7 +189,8 @@ Los tests usan un `.so` falso (`tests/mocklib.c`) que implementa las funciones
 ## Limitaciones (v1)
 
 - Linux x86_64.
-- Sin multipart, reintentos ni persistencia de cookies en disco (F2).
+- Sin persistencia de cookies en disco ni multipart por streaming (el cuerpo se
+  arma en memoria).
 - `verify=False` desactiva la verificación TLS; no se acepta una ruta de CA.
 - Sin HTTP/3 (F2).
 - El hook de solver no incluye ningún solver: se lo conectas tú.

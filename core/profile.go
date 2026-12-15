@@ -49,6 +49,12 @@ type Profile struct {
 	HTTP2          *HTTP2Spec
 	HeaderOrder    []string
 	DefaultHeaders [][2]string
+	// Platform is the OS the profile claims to be ("Linux", "macOS", "iOS", ...).
+	Platform string
+	// ShuffleExtensions is true for Chromium profiles: real Chrome permutes
+	// its TLS extension order on every connection (Chrome 106+), so JA3
+	// changes while JA4 stays stable.  Firefox and Safari do not.
+	ShuffleExtensions bool
 }
 
 // familiesByLen is longest-first so "safari_ios" wins over "safari".
@@ -83,6 +89,9 @@ func latestByFamily() map[string]string {
 	latestOnce.Do(func() {
 		latest = make(map[string]string)
 		for name := range profiles.MappedTLSClients {
+			if strings.HasSuffix(name, "_PSK") {
+				continue // PSK variants are resumption profiles, not aliases
+			}
 			fam := familyOf(name)
 			cur, ok := latest[fam]
 			if !ok || versionGreater(versionOf(name), versionOf(cur)) {
@@ -152,12 +161,29 @@ func ResolveAlias(name string) string {
 			return exact
 		}
 	}
-	// Accept "chrome133" / "chrome-133" style.
+	// Accept "chrome133" / "chrome-133" / "safari15_5" style.
 	normalized := strings.NewReplacer("-", "_", " ", "_").Replace(key)
 	if _, ok := profiles.MappedTLSClients[normalized]; ok {
 		return normalized
 	}
+	if separated := insertVersionSeparator(normalized); separated != normalized {
+		if _, ok := profiles.MappedTLSClients[separated]; ok {
+			return separated
+		}
+	}
 	return key
+}
+
+// insertVersionSeparator turns "chrome133" into "chrome_133" and
+// "safari15_5" into "safari_15_5" (curl_cffi spells profiles that way).
+func insertVersionSeparator(name string) string {
+	for i := 1; i < len(name); i++ {
+		prev, cur := name[i-1], name[i]
+		if prev >= 'a' && prev <= 'z' && cur >= '0' && cur <= '9' {
+			return name[:i] + "_" + name[i:]
+		}
+	}
+	return name
 }
 
 // ProfileNames lists every canonical profile name, sorted.
@@ -187,7 +213,38 @@ func ProfileByName(name string) (*Profile, error) {
 		HTTP2:       buildHTTP2Spec(cp),
 	}
 	p.DefaultHeaders, p.HeaderOrder = defaultsFor(key, p.Family, p.Version)
+	p.Platform = platformFor(p.Family)
+	p.ShuffleExtensions = isChromiumFamily(p.Family) && parseMajor(p.Version) >= 106
 	return p, nil
+}
+
+func isChromiumFamily(family string) bool {
+	switch family {
+	case "chrome", "edge", "opera", "brave":
+		return true
+	}
+	return false
+}
+
+func platformFor(family string) string {
+	switch {
+	case family == "safari_ios" || family == "safari_ipad":
+		return "iOS"
+	case family == "safari":
+		return "macOS"
+	case isChromiumFamily(family) || family == "firefox":
+		return "Linux"
+	}
+	return ""
+}
+
+func parseMajor(version string) int {
+	part := version
+	if i := strings.IndexByte(part, '.'); i >= 0 {
+		part = part[:i]
+	}
+	n, _ := strconv.Atoi(part)
+	return n
 }
 
 func buildHTTP2Spec(cp profiles.ClientProfile) *HTTP2Spec {
@@ -242,9 +299,15 @@ func buildHTTP2Spec(cp profiles.ClientProfile) *HTTP2Spec {
 }
 
 // defaultsFor returns the header values and the canonical send order.
-// The values are cosmetic next to the TLS/H2 fingerprint, but they must not
-// contradict the browser we claim to be.
+//
+// Values mirror real browsers for each major version: Chrome's sec-ch-ua
+// GREASE brand/version is its deterministic algorithm (seed = major), the
+// brand order and the presence of priority/zstd follow captured traffic, and
+// Safari's iOS engine token is 604.1 (not 605.1.15).  Header order is part of
+// the fingerprint: it is the exact order a fresh browser sends on navigation.
 func defaultsFor(name, family, version string) ([][2]string, []string) {
+	major := parseMajor(version)
+
 	switch family {
 	case "firefox":
 		ua := fmt.Sprintf("Mozilla/5.0 (X11; Linux x86_64; rv:%s.0) Gecko/20100101 Firefox/%s.0", version, version)
@@ -253,7 +316,6 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 			{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
 			{"accept-language", "en-US,en;q=0.5"},
 			{"accept-encoding", "gzip, deflate, br, zstd"},
-			{"dnt", "1"},
 			{"upgrade-insecure-requests", "1"},
 			{"sec-fetch-dest", "document"},
 			{"sec-fetch-mode", "navigate"},
@@ -262,33 +324,52 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 			{"priority", "u=0, i"},
 			{"te", "trailers"},
 		}, []string{
-			"user-agent", "accept", "accept-language", "accept-encoding", "dnt",
+			"user-agent", "accept", "accept-language", "accept-encoding",
 			"upgrade-insecure-requests", "sec-fetch-dest", "sec-fetch-mode",
 			"sec-fetch-site", "sec-fetch-user", "priority", "te",
 		}
 
 	case "safari_ios", "safari_ipad", "safari":
 		device := "Macintosh; Intel Mac OS X 10_15_7"
-		suffix := ""
+		suffix, engine := "", "605.1.15"
 		if family == "safari_ios" {
 			device = fmt.Sprintf("iPhone; CPU iPhone OS %s like Mac OS X", strings.ReplaceAll(version, ".", "_"))
-			suffix = " Mobile/15E148"
+			suffix, engine = " Mobile/15E148", "604.1"
 		} else if family == "safari_ipad" {
 			device = fmt.Sprintf("iPad; CPU OS %s like Mac OS X", strings.ReplaceAll(version, ".", "_"))
-			suffix = " Mobile/15E148"
+			suffix, engine = " Mobile/15E148", "604.1"
 		}
-		ua := fmt.Sprintf("Mozilla/5.0 (%s) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%s%s Safari/605.1.15", device, version, suffix)
+		ua := fmt.Sprintf("Mozilla/5.0 (%s) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%s%s Safari/%s", device, version, suffix, engine)
+		enc := "gzip, deflate, br"
+		if major >= 26 {
+			enc += ", zstd"
+		}
+		if major >= 18 {
+			return [][2]string{
+				{"sec-fetch-dest", "document"},
+				{"user-agent", ua},
+				{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+				{"sec-fetch-site", "none"},
+				{"sec-fetch-mode", "navigate"},
+				{"accept-language", "en-US,en;q=0.9"},
+				{"priority", "u=0, i"},
+				{"accept-encoding", enc},
+			}, []string{
+				"sec-fetch-dest", "user-agent", "accept", "sec-fetch-site",
+				"sec-fetch-mode", "accept-language", "priority", "accept-encoding",
+			}
+		}
 		return [][2]string{
 			{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
 			{"sec-fetch-site", "none"},
+			{"accept-encoding", enc},
 			{"sec-fetch-mode", "navigate"},
-			{"sec-fetch-dest", "document"},
 			{"user-agent", ua},
 			{"accept-language", "en-US,en;q=0.9"},
-			{"accept-encoding", "gzip, deflate, br"},
+			{"sec-fetch-dest", "document"},
 		}, []string{
-			"accept", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
-			"user-agent", "accept-language", "accept-encoding",
+			"accept", "sec-fetch-site", "accept-encoding", "sec-fetch-mode",
+			"user-agent", "accept-language", "sec-fetch-dest",
 		}
 
 	case "okhttp", "zalando_android_mobile", "nike_android_mobile", "mesh_android":
@@ -300,20 +381,20 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 
 	// Chrome / Chromium family: chrome, edge, opera, brave, zalando_ios...
 	ua := fmt.Sprintf("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36", version)
-	secCH := fmt.Sprintf(`"Saturn";v="%s", "Chromium";v="%s", "Not_A Brand";v="24"`, version, version)
+	product := "Google Chrome"
 	switch family {
 	case "edge":
-		secCH = fmt.Sprintf(`"Microsoft Edge";v="%s", "Chromium";v="%s", "Not_A Brand";v="24"`, version, version)
+		product = "Microsoft Edge"
 		ua = fmt.Sprintf("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36 Edg/%s.0.0.0", version, version)
 	case "opera":
-		secCH = fmt.Sprintf(`"Opera";v="%s", "Chromium";v="%s", "Not_A Brand";v="24"`, version, version)
+		product = "Opera"
 		ua = fmt.Sprintf("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36 OPR/%s.0.0.0", version, version)
 	case "brave":
-		secCH = fmt.Sprintf(`"Brave";v="%s", "Chromium";v="%s", "Not_A Brand";v="24"`, version, version)
+		product = "Brave"
 	}
 
-	return [][2]string{
-		{"sec-ch-ua", secCH},
+	pairs := [][2]string{
+		{"sec-ch-ua", secCHUA(product, major)},
 		{"sec-ch-ua-mobile", "?0"},
 		{"sec-ch-ua-platform", `"Linux"`},
 		{"upgrade-insecure-requests", "1"},
@@ -323,13 +404,64 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 		{"sec-fetch-mode", "navigate"},
 		{"sec-fetch-user", "?1"},
 		{"sec-fetch-dest", "document"},
-		{"accept-encoding", "gzip, deflate, br, zstd"},
+		{"accept-encoding", "gzip, deflate, br"},
 		{"accept-language", "en-US,en;q=0.9"},
-		{"priority", "u=0, i"},
-	}, []string{
+	}
+	order := []string{
 		"sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
 		"upgrade-insecure-requests", "user-agent", "accept",
 		"sec-fetch-site", "sec-fetch-mode", "sec-fetch-user", "sec-fetch-dest",
-		"accept-encoding", "accept-language", "priority",
+		"accept-encoding", "accept-language",
 	}
+	if major >= 123 {
+		pairs[len(pairs)-2][1] = "gzip, deflate, br, zstd"
+	}
+	if major >= 124 {
+		pairs = append(pairs, [2]string{"priority", "u=0, i"})
+		order = append(order, "priority")
+	}
+	return pairs, order
+}
+
+// secCHUA builds the sec-ch-ua value Chrome sends for a major version.
+//
+// The GREASE brand name and version are Chrome's deterministic algorithm:
+// version = {"8","99","24"}[major % 3]; name = "Not" + c[major%11] + "A" +
+// c[(major+1)%11] + "Brand".  The order of the three brands is taken from
+// captured traffic where known (it changes per major version), with the
+// common modern order as fallback.
+func secCHUA(product string, major int) string {
+	chars := []byte{' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'}
+	gver := []string{"8", "99", "24"}[major%3]
+	grease := "Not" + string(chars[major%11]) + "A" + string(chars[(major+1)%11]) + "Brand"
+
+	brands := map[string]string{
+		"grease":   fmt.Sprintf(`"%s";v="%s"`, grease, gver),
+		"chromium": fmt.Sprintf(`"Chromium";v="%d"`, major),
+		"product":  fmt.Sprintf(`"%s";v="%d"`, product, major),
+	}
+	order := []string{"chromium", "grease", "product"}
+	if product == "Google Chrome" {
+		switch major {
+		case 120, 150:
+			order = []string{"grease", "chromium", "product"}
+		case 124, 136, 142:
+			order = []string{"chromium", "product", "grease"}
+		case 131:
+			order = []string{"product", "chromium", "grease"}
+		case 146:
+			order = []string{"chromium", "grease", "product"}
+		case 151:
+			order = []string{"grease", "product", "chromium"}
+		case 152:
+			order = []string{"chromium", "grease", "product"}
+		}
+	} else {
+		order = []string{"grease", "chromium", "product"}
+	}
+	out := make([]string, 0, 3)
+	for _, key := range order {
+		out = append(out, brands[key])
+	}
+	return strings.Join(out, ", ")
 }

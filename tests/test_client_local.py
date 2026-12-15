@@ -1,0 +1,195 @@
+"""End-to-end tests of the Python API against the local echo server.
+
+They use the real ``libtlsforge.so`` (no external network), so they are skipped
+unless ``TLSFORGE_LIB`` points at a built library.
+"""
+
+from __future__ import annotations
+
+import base64
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+import echo_server
+
+LIB = os.environ.get("TLSFORGE_LIB", "")
+pytestmark = pytest.mark.skipif(
+    not LIB or not Path(LIB).is_file(),
+    reason="libtlsforge.so no compilada (exporta TLSFORGE_LIB)",
+)
+
+from tlsforge import Session  # noqa: E402
+from tlsforge import requests as tf_requests  # noqa: E402
+
+
+@pytest.fixture()
+def base_url():
+    server = echo_server.make_server("127.0.0.1", 0)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    try:
+        yield "http://%s:%s" % (host, port)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _header_names(payload: dict) -> list:
+    return [name.lower() for name in payload["header_names"]]
+
+
+def _header_values(payload: dict, wanted: str) -> list:
+    return [value for name, value in payload["headers"] if name.lower() == wanted]
+
+
+def test_default_headers_follow_the_profile(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        payload = session.get(base_url + "/echo", headers={"x-test": "1"}).json()
+
+    names = _header_names(payload)
+    assert names[0] == "sec-ch-ua"
+    assert "user-agent" in names
+    assert "x-test" in names
+    # A user header must not jump to the front of the fingerprint.
+    assert names.index("x-test") > names.index("accept-language")
+
+
+def test_redirects_are_followed_with_history(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        response = session.get(base_url + "/redirect/3")
+
+    assert response.status_code == 200
+    assert [hop.status_code for hop in response.history] == [302, 302, 302]
+    assert response.json()["path_only"] == "/redirect/0"
+    assert response.elapsed is not None
+
+
+def test_allow_redirects_false_returns_the_hop(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        response = session.get(base_url + "/redirect/2", allow_redirects=False)
+
+    assert response.status_code == 302
+    assert response.history == []
+    assert response.headers["location"] == "/redirect/1"
+
+
+def test_cookies_are_replayed(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        session.get(base_url + "/set-cookie")
+        payload = session.get(base_url + "/echo").json()
+
+    assert _header_values(payload, "cookie") == ["sid=abc123"]
+
+
+def test_multipart_upload(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        payload = session.post(
+            base_url + "/echo",
+            data={"field": "value"},
+            files={"upload": ("hello.txt", b"hola", "text/plain")},
+        ).json()
+
+    content_type = _header_values(payload, "content-type")[0]
+    assert content_type.startswith("multipart/form-data; boundary=")
+    body = base64.b64decode(payload["body_b64"])
+    assert b'name="field"' in body and b"value" in body
+    assert b'filename="hello.txt"' in body and b"hola" in body
+
+
+def test_basic_auth_header(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        payload = session.get(base_url + "/echo", auth=("user", "pw")).json()
+
+    assert _header_values(payload, "authorization") == ["Basic dXNlcjpwdw=="]
+
+
+def test_curl_style_profile_names(base_url) -> None:
+    # curl_cffi spells it "chrome120"; tlsforge resolves both forms.
+    with Session(impersonate="chrome120", timeout=10) as session:
+        payload = session.get(base_url + "/echo").json()
+
+    user_agent = _header_values(payload, "user-agent")[0]
+    assert "Chrome/120" in user_agent
+
+
+def test_disable_default_headers(base_url) -> None:
+    with Session(impersonate="chrome_133", default_headers=False, timeout=10) as session:
+        payload = session.get(base_url + "/echo", headers={"x-only": "1"}).json()
+
+    names = _header_names(payload)
+    assert "sec-ch-ua" not in names
+    assert "accept-language" not in names
+    assert "x-only" in names
+
+
+def test_requests_facade(base_url) -> None:
+    response = tf_requests.get(base_url + "/echo", impersonate="firefox_148")
+    payload = response.json()
+
+    assert response.status_code == 200
+    assert "Firefox/148" in _header_values(payload, "user-agent")[0]
+
+
+def test_multiple_set_cookie_headers_and_order(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        response = session.get(base_url + "/set-many")
+        assert response.cookies == {
+            "a": "1",
+            "weird": '"x y"',
+            "jwt": "k=v==",
+            "scoped": "1",
+        }
+        payload = session.get(base_url + "/echo").json()
+
+    cookie = _header_values(payload, "cookie")[0]
+    # longest path first (scoped=/echo), then creation order.
+    assert cookie == 'scoped=1; a=1; weird="x y"; jwt=k=v=='
+
+
+def test_cookie_deletion_in_jar(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        session.get(base_url + "/set-many")
+        session.get(base_url + "/delete-cookie")
+        payload = session.get(base_url + "/echo").json()
+
+    cookie = _header_values(payload, "cookie")[0]
+    assert cookie == 'scoped=1; weird="x y"; jwt=k=v=='
+
+
+def test_redirect_hop_cookies_are_installed(base_url) -> None:
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        response = session.get(base_url + "/redirect-cookie")
+        payload = session.get(base_url + "/echo").json()
+
+    assert response.status_code == 200
+    assert [hop.status_code for hop in response.history] == [302]
+    cookie = _header_values(payload, "cookie")[0]
+    assert "hop=1" in cookie and 'hopq="a b"' in cookie
+
+
+def test_programmatic_jar_and_per_request_cookies(base_url) -> None:
+    from urllib.parse import urlsplit
+
+    host = urlsplit(base_url).hostname
+    with Session(impersonate="chrome_133", timeout=10) as session:
+        session.cookies.set("jar", "yes", domain=host)
+        session.cookies.set("override", "from-jar", domain=host)
+
+        payload = session.get(
+            base_url + "/echo", cookies={"override": "from-request"}
+        ).json()
+        cookie = _header_values(payload, "cookie")[0]
+        assert "jar=yes" in cookie
+        assert "override=from-request" in cookie
+        assert "override=from-jar" not in cookie
+
+        # An explicit Cookie header wins over the jar entirely.
+        payload = session.get(
+            base_url + "/echo", headers={"cookie": "manual=1"}
+        ).json()
+        assert _header_values(payload, "cookie") == ["manual=1"]

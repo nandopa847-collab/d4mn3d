@@ -59,6 +59,7 @@ type SessionConfig struct {
     ALPN            []string    `json:"alpn"`
     HTTPVersion     string      `json:"http_version"` // "auto"|"1.1"|"2"
     DisableHTTP2    bool        `json:"disable_http2"`
+    DisableDefaultHeaders bool  `json:"disable_default_headers"` // solo las cabeceras del usuario
 }
 
 func NewSession(cfg SessionConfig) (*Session, error)
@@ -103,7 +104,13 @@ Reglas:
 - `Do` es seguro para llamarse en concurrencia sobre la misma `Session`.
 - Redirects: 301/302/303 → GET y sin cuerpo; 307/308 → mismo método y cuerpo.
   Nunca seguir un redirect que cambie de esquema `https`→`http`.
-- Cookies: jar por sesión (`net/http/cookiejar`), respetando `Set-Cookie`.
+  El core los soporta, pero **el paquete Python los sigue por su cuenta**
+  (manda `allow_redirects=false`) para poder rellenar `Response.history`.
+- Cookies: **no hay jar en Go**. Python parsea `Set-Cookie` con
+  `tlsforge/cookies.py` (RFC 6265bis, reglas de Chromium), mantiene el jar y
+  manda un solo `cookie` por petición; un jar en Go duplicaría cada cookie.
+  `Set-Cookie` múltiple se conserva: `flattenHeaders` emite una entrada por
+  valor, no las une con comas.
 - Descompresión: `gzip`, `deflate`, `br`, `zstd` según `Accept-Encoding` enviado.
 - Cabeceras: se envía en el orden canónico del perfil; un valor del usuario
   sustituye al default **en su mismo sitio**; las cabeceras que el perfil no
@@ -214,10 +221,15 @@ async with AsyncSession(impersonate="safari_18_0") as s:
 
 Requisitos:
 - `tlsforge/_ffi.py`: carga del `.so` (busca en `TLSFORGE_LIB`, luego `dist/`, luego junto al paquete), declara `argtypes/restype`, envuelve strings y handles.
-- `Response`: `.status_code`, `.headers` (case-insensitive, multi-valor), `.content` (bytes), `.text` (decodifica por charset del header o utf-8), `.json()`, `.url`, `.http_version`, `.conn_info`, `.ok`, `.raise_for_status()`, `.iter_content(chunk_size)`, `.close()`, y de contexto.
+- `Response`: `.status_code`, `.headers` (case-insensitive, multi-valor), `.content` (bytes), `.text` (decodifica por charset del header o utf-8), `.json()`, `.url`, `.http_version`, `.conn_info`, `.ok`, `.raise_for_status()`, `.iter_content(chunk_size)`, `.iter_lines()`, `.cookies`, `.history`, `.elapsed`, `.close()`, y de contexto.
 - Errores: `TlsForgeError` base; `TlsForgeTimeout`, `TlsForgeConnectError`, `TlsForgeTLSError`, `TlsForgeProxyError`, `TlsForgeRedirectError`; `raise_for_status` lanza `HTTPError` con `.response`.
-- `Session.request(method, url, headers=..., data=..., json=..., params=..., **kw)` + atajos `get/post/put/patch/delete/head/options`.
-- `params` → query string con `urllib.parse`; `json=` → body + `content-type: application/json`; `data=` dict → `application/x-www-form-urlencoded`; bytes/str → tal cual.
-- `headers` se preserva **en orden** (dict de Python conserva inserción). El orden importa: es parte del fingerprint.
-- Cookies: jar en Python por sesión (leer `Set-Cookie` de cada respuesta, mandar `cookie` en la siguiente si el usuario no puso una). Sin `jupyter` ni dependencias externas.
+- `Session.request(method, url, headers=..., data=..., json=..., params=..., auth=..., cookies=..., files=..., retries=..., retry_delay=..., **kw)` + atajos `get/post/put/patch/delete/head/options`.
+- `params` → query string con `urllib.parse`; `json=` → body + `content-type: application/json`; `data=` dict → `application/x-www-form-urlencoded`; bytes/str → tal cual; `files=` → `multipart/form-data` (content-type adivinado por extensión si no se da).
+- `auth=` → `Authorization: Basic ...`; `cookies=` añade cookies a esa petición encima del jar.
+- `headers` se preserva **en orden** (dict de Python conserva inserción). El orden importa: es parte del fingerprint. `default_headers=False` desactiva los defaults del perfil.
+- Cookies: **las posee Python** (`tlsforge/cookies.py`), no Go. El core no lleva `cookiejar` (si lo llevara, cada cookie viajaría dos veces). El jar replica reglas de navegador: parser propio de `Set-Cookie` (valores entrecomillados, `=` dentro del valor, varias cabeceras, fechas RFC 6265), cookie host-only vs domain, path por defecto y matching de path, `Secure`, `Expires`/`Max-Age` (con borrado), `HttpOnly`, `SameSite`, prefijos `__Host-`/`__Secure-`, rechazo de `Domain` que sea sufijo público (PSL incluida en `_data/public_suffix_list.dat.gz`) o que cruce de host, reemplazo conservando el orden de creación, orden de envío por path más largo y luego creación (como Chromium), límites por dominio (180) y globales (3000) con desalojo LRU. `Response.cookies` usa el mismo parser. API tipo `curl_cffi`: `set/get/get_dict/update/delete/clear`, dict-like; `cookies=` por petición sobrescribe cookies del jar con el mismo nombre; un rango `Set-Cookie` en un salto de redirección se aplica antes del siguiente salto. En redirecciones a otro host se eliminan `authorization`, `proxy-authorization` y una cabecera `cookie` manual.
+- Redirecciones: **las sigue Python**, no Go (el puente recibe siempre `allow_redirects=false`). Así `history`/`elapsed` son exactos y cada salto actualiza el jar. Reglas: 303 y 301/302 con POST → GET sin cuerpo; 307/308 conservan método y cuerpo; `https -> http` se rechaza; `max_redirects` (10 por defecto).
+- Reintentos: `retries=` reintenta `connect` en cualquier método y `timeout` solo en métodos idempotentes; `retry_delay` es la espera base, multiplicada por intento.
+- `tlsforge.requests`: fachada estilo curl_cffi (`get/post/...` con `impersonate=`, sesión efímera por llamada) para migrar scripts sin cambios.
+- Alias de perfil: nombre upstream (`chrome_133`), familia (`chrome`), y estilo curl_cffi (`chrome133`, `safari15_5`).
 - Retos JS: `Session(solver=...)` acepta un callable `solver(challenge) -> solución` o un objeto con `.solve(challenge)`. El módulo `tlsforge.solver` detecta Cloudflare/Akamai/DataDome/PerimeterX/Incapsula/Kasada, entrega un `Challenge` (`url`, `status_code`, `headers`, `body`, `kind`) y normaliza la respuesta a `Solution(cookies, headers)`; se reintenta **una vez**. Sin solver, o con `None`, el reto se devuelve intacto. `stream=True` nunca invoca al solver.

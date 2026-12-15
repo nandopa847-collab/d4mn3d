@@ -84,9 +84,10 @@ Cada perfil define, **de forma coherente entre sí**:
   devuelve ja3/ja4/http2 coherentes con Chrome real, y los perfiles difieren entre sí.
 - **F1.5 (en curso):** hook `solver=` y errores tipados de extremo a extremo **hechos**;
   `diagnose()` vive por ahora en `scripts/fingerprint_core.py` (fuera del `.so`).
-- **F2:** HTTP/3/QUIC con fingerprint de transporte; cookies persistentes, proxies
-  SOCKS5/HTTP con auth y rotación, streaming real, multipart, reintentos,
-  timeouts finos, cancelación.
+- **F2:** HTTP/3/QUIC con fingerprint de transporte; cookies persistentes en disco,
+  proxies con rotación, multipart por streaming, timeouts finos y cancelación.
+  (Multipart en memoria, reintentos, `auth`, redirecciones con `history` y la
+  fachada estilo curl_cffi ya están hechos.)
 - **F3:** empaquetado (wheels manylinux), CI, distribución privada (repo interno),
   y build reproducible del `.so` por plataforma.
 

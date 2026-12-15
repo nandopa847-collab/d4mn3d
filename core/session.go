@@ -11,7 +11,6 @@ import (
 	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
-	"github.com/bogdanfinn/fhttp/cookiejar"
 	fhttp2 "github.com/bogdanfinn/fhttp/http2"
 	utls "github.com/bogdanfinn/utls"
 )
@@ -29,6 +28,8 @@ type SessionConfig struct {
 	ALPN             []string    `json:"alpn"`
 	HTTPVersion      string      `json:"http_version"`
 	DisableHTTP2     bool        `json:"disable_http2"`
+	// DisableDefaultHeaders sends only what the caller asked for.
+	DisableDefaultHeaders bool `json:"disable_default_headers"`
 }
 
 // Request is one HTTP call (CONTRACTS.md §1).
@@ -152,6 +153,11 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		s.defaults = cfg.DefaultHeaders
 		s.hasDefaults = true
 	}
+	if cfg.DisableDefaultHeaders {
+		s.defaults = nil
+		s.headerOrder = nil
+		s.hasDefaults = false
+	}
 	if len(cfg.HeaderOrder) > 0 {
 		s.headerOrder = lowerAll(cfg.HeaderOrder)
 	}
@@ -177,14 +183,11 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		return nil, err
 	}
 
-	jar, jerr := cookiejar.New(nil)
-	if jerr != nil {
-		return nil, &Error{Kind: "unknown", Msg: "cookie jar: " + jerr.Error()}
-	}
-
+	// Cookies are owned by the Python layer: it parses Set-Cookie, applies the
+	// jar and sends a single Cookie header per request.  A second jar here
+	// would duplicate every cookie on the wire.
 	s.client = &fhttp.Client{
 		Transport:     &router{s: s, mode: s.mode},
-		Jar:           jar,
 		CheckRedirect: s.checkRedirect(10),
 	}
 	return s, nil

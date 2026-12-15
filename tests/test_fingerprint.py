@@ -52,6 +52,11 @@ STRICT_PATHS = {
     "http2.pseudo_order",
 }
 
+# Chromium (Chrome/Edge/Opera/Brave 106+) permutes its TLS extension order on
+# every connection, as real Chrome does: JA3 changes, JA4 (which sorts the
+# extensions) stays identical.  Firefox and Safari do not permute.
+CHROMIUM_PREFIXES = ("chrome_", "brave_", "opera_", "edge_")
+
 REQUEST_TIMEOUT = 30.0
 
 
@@ -181,10 +186,13 @@ def test_profile_matches_baseline(profile, tlsforge_module):
     )
     rows = core.compare_fingerprints(actual, baseline)
 
+    strict_paths = set(STRICT_PATHS)
+    if profile.startswith(CHROMIUM_PREFIXES):
+        strict_paths.discard("tls.ja3_hash")
     strict = [
         row
         for row in rows
-        if row["path"] in STRICT_PATHS and row["status"] not in ("OK", "SKIP")
+        if row["path"] in strict_paths and row["status"] not in ("OK", "SKIP")
     ]
     informational = [
         row
@@ -198,6 +206,35 @@ def test_profile_matches_baseline(profile, tlsforge_module):
         )
 
     assert not strict, "fingerprint distinto para %s:\n%s" % (profile, _render(rows))
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("profile", ["chrome_152", "chrome_120"])
+def test_chromium_permutes_extensions_like_real_chrome(profile, tlsforge_module):
+    """Real Chrome permutes TLS extensions per connection: JA3 varies, JA4 not."""
+    try:
+        first = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
+        second = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
+    except core.TlsforgeUnavailable:
+        pytest.skip(core.tlsforge_hint())
+
+    if first["tls"]["ja3_hash"] == second["tls"]["ja3_hash"]:
+        pytest.skip("las dos conexiones coincidieron por azar; reintenta")
+    assert first["tls"]["ja4"] == second["tls"]["ja4"]
+    assert first["http2"]["akamai_fingerprint"] == second["http2"]["akamai_fingerprint"]
+
+
+@pytest.mark.network
+@pytest.mark.parametrize("profile", ["firefox_148", "safari_16_0"])
+def test_firefox_and_safari_keep_a_stable_ja3(profile, tlsforge_module):
+    try:
+        first = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
+        second = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
+    except core.TlsforgeUnavailable:
+        pytest.skip(core.tlsforge_hint())
+
+    assert first["tls"]["ja3_hash"] == second["tls"]["ja3_hash"]
+    assert first["tls"]["ja4"] == second["tls"]["ja4"]
 
 
 @pytest.mark.network

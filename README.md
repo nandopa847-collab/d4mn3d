@@ -70,7 +70,30 @@ opera_91    brave_146   zalando_android_mobile  nike_ios_mobile
 ```
 
 Alias: `chrome`, `firefox`, `safari`, `ios`, `ipad`, `opera`, `brave`,
-`android`, `default`.
+`android`, `default`, y el estilo curl_cffi (`chrome120`, `safari15_5`).
+
+## Compatible con curl_cffi (y un poco más)
+
+```python
+from tlsforge import requests          # misma forma que `from curl_cffi import requests`
+
+r = requests.get("https://tls.peet.ws/api/all", impersonate="chrome")
+print(r.json()["tls"]["ja3_hash"])
+```
+
+- Nombres de perfil al estilo curl_cffi (`chrome120`, `chrome133`, `safari15_5`)
+  además de los canónicos (`chrome_133`) y las familias (`chrome`).
+- API requests-like completa: `params`, `data`, `json`, `files` (multipart),
+  `auth`, `cookies`, `headers`, `timeout` (número o `(connect, read)`),
+  `allow_redirects`, `max_redirects`, `stream`, `iter_content`, `iter_lines`.
+- `response.history` y `response.elapsed` reales: las redirecciones se siguen
+  en Python, con las mismas reglas que un navegador (303 → GET, 307/308 conservan
+  método y cuerpo, `https → http` rechazado).
+- Jar de cookies con reglas de navegador (RFC 6265bis + PSL): domain/path,
+  `__Host-`/`__Secure-`, borrado, orden de envío como Chromium; `Response.cookies`.
+- Reintentos (`retries=`, `retry_delay=`) y `default_headers=False`.
+- HTTP/2 sale del mismo `fhttp` con SETTINGS, orden, WINDOW_UPDATE, PRIORITY y
+  pseudo-cabeceras del perfil; `curl_cffi` depende de un nghttp2 parcheado.
 
 ## Cloudflare y los retos JS
 
@@ -119,6 +142,10 @@ s.cookies.set("cf_clearance", "...", domain="sitio.com")
 - [x] Puente C (`bridge/`): ABI plana `tf_*`, handles numéricos
 - [x] Paquete Python (`python/`): `Session`, `AsyncSession`, jar, solver hook
 - [x] Verificación de fingerprints contra `tls.peet.ws` (`tests/` + baselines)
-- [x] Pruebas: `go test ./core/`, 51 tests Python, 26 tests de red
+- [x] API requests-like: multipart, auth, cookies, redirecciones con `history`,
+  reintentos, `tlsforge.requests` estilo curl_cffi
+- [x] Pruebas: `go test ./core/`, 61 tests Python con `.so` falso, 9 e2e locales,
+  13 tests de red
 - [ ] HTTP/3 (QUIC) — fase F2
+- [ ] Persistencia de cookies en disco y multipart por streaming — F2
 - [ ] Distribución (¿`.so` opaco? ¿instalador?)

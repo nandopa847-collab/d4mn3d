@@ -125,7 +125,7 @@ func (s *Session) dialTLS(ctx context.Context, network, addr string) (net.Conn, 
 
 	// withDisableHttp3=true: we speak HTTP/2 over TCP, so the ClientHello must
 	// not advertise h3 in ALPN (Chrome only offers h3 on QUIC).
-	conn := utls.UClient(raw, cfg, s.profile.ClientHello, false, s.mode == "1.1", true)
+	conn := utls.UClient(raw, cfg, s.profile.ClientHello, s.profile.ShuffleExtensions, s.mode == "1.1", true)
 	if err := conn.HandshakeContext(ctx); err != nil {
 		raw.Close()
 		return nil, fmt.Errorf("tls handshake: %w", err)

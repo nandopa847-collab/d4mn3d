@@ -153,10 +153,29 @@ func TestGetPostRedirectAndCookie(t *testing.T) {
 		t.Fatalf("redirect -> %d %q", redir.Status, redir.FinalURL)
 	}
 
-	if _, err := s.Do(Request{Method: "GET", URL: srv.URL + "/set"}); err != nil {
+	// Cookies are the Python layer's job; the core only has to pass the
+	// Cookie header through untouched and expose Set-Cookie on responses.
+	set, err := s.Do(Request{Method: "GET", URL: srv.URL + "/set"})
+	if err != nil {
 		t.Fatalf("set cookie: %v", err)
 	}
-	ck, err := s.Do(Request{Method: "GET", URL: srv.URL + "/cookie"})
+	io.Copy(io.Discard, set.Body)
+	set.Body.Close()
+	setCookie := ""
+	for _, kv := range set.Headers {
+		if strings.EqualFold(kv[0], "set-cookie") {
+			setCookie = kv[1]
+		}
+	}
+	if setCookie == "" {
+		t.Fatalf("set-cookie missing from the response: %v", set.Headers)
+	}
+
+	ck, err := s.Do(Request{
+		Method:  "GET",
+		URL:     srv.URL + "/cookie",
+		Headers: [][2]string{{"cookie", "sid=abc123"}},
+	})
 	if err != nil {
 		t.Fatalf("cookie: %v", err)
 	}
@@ -223,5 +242,73 @@ func TestInvalidURLIsTyped(t *testing.T) {
 	tf, ok := err.(*Error)
 	if !ok || tf.Kind != "invalid_url" {
 		t.Fatalf("err = %#v", err)
+	}
+}
+
+func TestSecCHUAMatchesRealChrome(t *testing.T) {
+	// Ground truth captured from real Chrome/Libcurl-Impersonate traffic.
+	cases := map[int]string{
+		120: `"Not_A Brand";v="8", "Chromium";v="120", "Google Chrome";v="120"`,
+		124: `"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"`,
+		131: `"Google Chrome";v="131", "Chromium";v="131", "Not_A Brand";v="24"`,
+		136: `"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"`,
+		142: `"Chromium";v="142", "Google Chrome";v="142", "Not_A Brand";v="99"`,
+		146: `"Chromium";v="146", "Not-A.Brand";v="24", "Google Chrome";v="146"`,
+		150: `"Not;A=Brand";v="8", "Chromium";v="150", "Google Chrome";v="150"`,
+		151: `"Not=A?Brand";v="99", "Google Chrome";v="151", "Chromium";v="151"`,
+		152: `"Chromium";v="152", "Not?A_Brand";v="24", "Google Chrome";v="152"`,
+	}
+	for major, want := range cases {
+		if got := secCHUA("Google Chrome", major); got != want {
+			t.Errorf("secCHUA(%d) = %s, want %s", major, got, want)
+		}
+	}
+}
+
+func TestProfileShuffleAndPlatform(t *testing.T) {
+	cases := []struct {
+		name, platform string
+		shuffle        bool
+	}{
+		{"chrome_152", "Linux", true},
+		{"firefox_148", "Linux", false},
+		{"safari_16_0", "macOS", false},
+		{"safari_ios_18_5", "iOS", false},
+	}
+	for _, tc := range cases {
+		p, err := ProfileByName(tc.name)
+		if err != nil {
+			t.Fatalf("ProfileByName(%q): %v", tc.name, err)
+		}
+		if p.Platform != tc.platform {
+			t.Errorf("%s platform = %q, want %q", tc.name, p.Platform, tc.platform)
+		}
+		if p.ShuffleExtensions != tc.shuffle {
+			t.Errorf("%s ShuffleExtensions = %v, want %v", tc.name, p.ShuffleExtensions, tc.shuffle)
+		}
+	}
+	// Old Chromium builds (before Chrome 106) did not permute extensions.
+	old, err := ProfileByName("chrome_103")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.ShuffleExtensions {
+		t.Error("chrome_103 must not shuffle extensions")
+	}
+}
+
+func TestSafariIOSUserAgent(t *testing.T) {
+	p, err := ProfileByName("safari_ios_18_5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ua := ""
+	for _, kv := range p.DefaultHeaders {
+		if kv[0] == "user-agent" {
+			ua = kv[1]
+		}
+	}
+	if !strings.HasSuffix(ua, "Version/18.5 Mobile/15E148 Safari/604.1") {
+		t.Errorf("iOS UA = %q", ua)
 	}
 }
