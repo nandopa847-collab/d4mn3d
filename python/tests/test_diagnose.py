@@ -42,6 +42,7 @@ def _fake_once_with(payload: dict):
 def test_bundled_baselines_are_available() -> None:
     names = available_baselines()
     assert "chrome_133" in names
+    assert "chrome_154" in names
     assert "firefox_148" in names
     baseline = load_baseline("chrome_133")
     assert baseline is not None
@@ -111,7 +112,7 @@ def test_diagnose_without_baseline_returns_fingerprint_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _fixture_payload()
-    session = Session(impersonate="chrome_154")
+    session = Session(impersonate="chrome_150")
     monkeypatch.setattr(
         session, "_request_once", _fake_once_with(payload).__get__(session)
     )

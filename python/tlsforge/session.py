@@ -957,6 +957,9 @@ class Session:
             raise TlsForgeError(
                 f"diagnose: {url} answered HTTP {response.status_code}"
             )
+        canonical = str(response.conn_info.get("profile") or "").strip()
+        if canonical:
+            target_profile = canonical
         try:
             payload = response.json()
         except Exception as exc:

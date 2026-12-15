@@ -101,6 +101,7 @@ type ConnInfo struct {
     ALPN        string `json:"alpn"`
     ServerName  string `json:"server_name"`
     JA3         string `json:"ja3"`          // calculado del ClientHello real, si es posible
+    Profile     string `json:"profile"`      // perfil canónico resuelto ("chrome_154" para "chrome")
 }
 ```
 

@@ -163,6 +163,7 @@ func (s *Session) Do(req Request) (resp *Response, err error) {
 			ci = connInfo(&st)
 		}
 	}
+	ci.Profile = s.profile.Name
 
 	return &Response{
 		Status:   hresp.StatusCode,

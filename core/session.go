@@ -62,6 +62,9 @@ type ConnInfo struct {
 	ALPN        string `json:"alpn"`
 	ServerName  string `json:"server_name"`
 	JA3         string `json:"ja3"`
+	// Profile is the canonical upstream profile name that dialed the
+	// connection (e.g. "chrome_154" even when the user asked for "chrome").
+	Profile string `json:"profile"`
 }
 
 // Response is one HTTP response, body streamed.
