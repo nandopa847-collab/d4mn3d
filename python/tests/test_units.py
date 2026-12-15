@@ -1,0 +1,205 @@
+"""Unit tests that do not need the native library."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+# Allow running the tests from the repository root, not just from python/.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from tlsforge.exceptions import (
+    HTTPError,
+    TlsForgeConnectError,
+    TlsForgeError,
+    TlsForgeProxyError,
+    TlsForgeRedirectError,
+    TlsForgeTimeout,
+    TlsForgeTLSError,
+    error_from_message,
+    error_from_payload,
+    parse_error,
+)
+from tlsforge.models import CaseInsensitiveHeaders, Response
+from tlsforge.session import CookieJar, _apply_params, _encode_body, _headers_to_pairs
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("timeout: deadline exceeded", TlsForgeTimeout),
+        ("kind: timeout ...", TlsForgeTimeout),
+        ("connect: connection refused", TlsForgeConnectError),
+        ("tls: bad certificate", TlsForgeTLSError),
+        ("proxy: tunnel failed", TlsForgeProxyError),
+        ("too_many_redirects: 11 > 10", TlsForgeRedirectError),
+        ("kind: too_many_redirects", TlsForgeRedirectError),
+        ("invalid_url: no scheme", TlsForgeError),
+        ("read: unexpected EOF", TlsForgeError),
+        ("already connected", TlsForgeError),  # no word-boundary match
+        ("", TlsForgeError),
+    ],
+)
+def test_error_mapping(message: str, expected: type) -> None:
+    error = error_from_message(message, url="https://example.test/")
+    assert isinstance(error, expected)
+    assert error.url == "https://example.test/"
+
+
+def test_parse_json_error_payload() -> None:
+    payload = parse_error(
+        '{"kind":"tls","msg":"bad certificate","url":"https://example.test/"}'
+    )
+    assert payload.kind == "tls"
+    assert payload.msg == "bad certificate"
+    assert payload.url == "https://example.test/"
+
+    error = error_from_payload(
+        '{"kind":"proxy","msg":"tunnel refused","url":""}',
+        url="https://fallback.test/",
+    )
+    assert isinstance(error, TlsForgeProxyError)
+    assert error.message == "tunnel refused"
+    assert error.kind == "proxy"
+    assert error.url == "https://fallback.test/"
+
+
+def test_parse_invalid_json_falls_back_to_plain_message() -> None:
+    payload = parse_error("{not json")
+    assert payload.kind == ""
+    assert payload.msg == "{not json"
+    assert payload.url == ""
+
+    error = error_from_payload("{not json")
+    assert isinstance(error, TlsForgeError)
+    assert error.message == "{not json"
+
+    # A plain legacy "kind: message" string is still classified.
+    legacy = error_from_payload("timeout: deadline exceeded")
+    assert isinstance(legacy, TlsForgeTimeout)
+    assert legacy.kind == "timeout"
+
+
+def test_empty_error_payload_means_no_error() -> None:
+    assert parse_error("") == ("", "", "")
+    assert parse_error('{"kind":"","msg":""}') == ("", "", "")
+
+
+def test_http_error_keeps_response() -> None:
+    response = Response(404, [], b"nope", "https://example.test/x")
+    with pytest.raises(HTTPError) as caught:
+        response.raise_for_status()
+    assert caught.value.response is response
+    assert "404" in str(caught.value)
+
+
+def test_headers_order_case_and_multi_value() -> None:
+    headers = CaseInsensitiveHeaders(
+        [("X-A", "1"), ("x-b", "2"), ("X-A", "3")]
+    )
+    assert headers.get_all("x-a") == ["1", "3"]
+    assert headers["X-A"] == "1, 3"
+    assert headers["X-B"] == "2"
+    assert list(headers) == ["X-A", "x-b"]
+    assert len(headers) == 2
+    assert list(headers.items()) == [("X-A", "1"), ("x-b", "2"), ("X-A", "3")]
+    assert headers.to_list() == [("X-A", "1"), ("x-b", "2"), ("X-A", "3")]
+    assert headers.as_dict() == {"X-A": "1, 3", "x-b": "2"}
+
+
+def test_headers_drop_none_values() -> None:
+    headers = CaseInsensitiveHeaders({"a": None, "b": "2"})
+    assert headers.to_list() == [("b", "2")]
+
+
+def test_response_text_uses_charset() -> None:
+    response = Response(
+        200,
+        [("content-type", "text/plain; charset=latin-1")],
+        "café".encode("latin-1"),
+        "https://example.test/",
+    )
+    assert response.text == "café"
+    assert response.encoding == "latin-1"
+
+    unknown = Response(
+        200,
+        [("content-type", "text/plain; charset=not-a-codec")],
+        b"hello",
+    )
+    assert unknown.encoding == "utf-8"
+    assert unknown.text == "hello"
+
+
+def test_params_and_bodies() -> None:
+    assert (
+        _apply_params("https://example.test/a?x=1", {"b": [2, 3]})
+        == "https://example.test/a?x=1&b=2&b=3"
+    )
+    assert _apply_params("https://example.test/a", None) == "https://example.test/a"
+
+    body, content_type = _encode_body({"a": "1"}, None)
+    assert body == b"a=1"
+    assert content_type == "application/x-www-form-urlencoded"
+
+    body, content_type = _encode_body(None, {"a": "ñ"})
+    assert body == '{"a": "ñ"}'.encode("utf-8")
+    assert content_type == "application/json"
+
+    body, content_type = _encode_body("texto", None)
+    assert body == b"texto"
+    assert content_type is None
+
+    with pytest.raises(ValueError):
+        _encode_body({"a": 1}, {"b": 2})
+
+
+def test_header_pairs_keep_order_and_expand_lists() -> None:
+    pairs = _headers_to_pairs({"B": "2", "a": ["1", "3"], "C": None})
+    assert pairs == [("B", "2"), ("a", "1"), ("a", "3")]
+
+
+def test_cookie_jar_domain_path_secure_and_expiry() -> None:
+    jar = CookieJar()
+    jar.set_from_set_cookie(
+        "a=1; Domain=.example.com; Path=/",
+        "https://sub.example.com/start",
+    )
+    assert jar.header_for("https://sub.example.com/page") == "a=1"
+    assert jar.header_for("https://example.com/page") == "a=1"
+    assert jar.header_for("https://other.test/") == ""
+
+    jar.set_from_set_cookie("b=2; Path=/admin", "https://sub.example.com/admin")
+    assert jar.header_for("https://sub.example.com/admin/x") == "b=2; a=1"
+    assert jar.header_for("https://sub.example.com/public") == "a=1"
+
+    jar.set_from_set_cookie("c=3; Secure", "https://sub.example.com/")
+    assert "c=3" not in jar.header_for("http://sub.example.com/")
+    assert "c=3" in jar.header_for("https://sub.example.com/")
+
+    jar.set_from_set_cookie(
+        "a=gone; Domain=.example.com; Path=/; Max-Age=0",
+        "https://sub.example.com/",
+    )
+    assert "a=gone" not in jar.header_for("https://sub.example.com/")
+
+    jar.set_from_set_cookie(
+        "old=1; Expires=Thu, 01 Jan 1970 00:00:00 GMT",
+        "https://sub.example.com/",
+    )
+    assert "old=1" not in jar
+
+
+def test_cookie_jar_public_api() -> None:
+    jar = CookieJar()
+    jar["x"] = "1"
+    jar.update({"y": "2"})
+    assert jar.get("x") == "1"
+    assert jar["y"] == "2"
+    assert "x" in jar
+    assert sorted(jar.keys()) == ["x", "y"]
+    assert jar.as_dict() == {"x": "1", "y": "2"}
+    jar.clear()
+    assert len(jar) == 0

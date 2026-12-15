@@ -1,0 +1,97 @@
+# tlsforge — especificación
+
+Librería de cliente HTTP con **impersonación de navegador real** (TLS + HTTP/2 + orden de cabeceras),
+pensada para pasar Cloudflare / Akamai / DataDome / PerimeterX sin ser detectada.
+API en Python inspirada en `requests` / `curl_cffi`.
+
+## Decisiones de arquitectura (cerradas)
+
+| Pieza | Decisión | Motivo |
+|---|---|---|
+| Núcleo de red | **Go** con `github.com/bogdanfinn/utls` + `github.com/bogdanfinn/fhttp` | Son los forks mantenidos que hoy usan las herramientas que pasan Cloudflare. `utls` da ClientHello (JA3/JA4) por perfil; `fhttp` da fingerprint HTTP/2 (SETTINGS, WINDOW_UPDATE, PRIORITY, orden de pseudo-cabeceras y HPACK). |
+| Puente | **c-shared** (`go build -buildmode=c-shared`) con ABI C plana | Sin C++ ni toolchain raro. Un `.so` por plataforma. |
+| Consumo desde Python | **ctypes** (stdlib) | Cero dependencias de build para el usuario. |
+| API Python | `Session` / `AsyncSession` estilo `requests`, `impersonate="chrome_133"` | Familiar y compatible mentalmente con `curl_cffi`. |
+| Async | hilos (`asyncio.to_thread`) sobre la ABI bloqueante | Simple, correcto, suficiente. |
+| Plataforma | Linux x86_64 primero; macOS/Windows después | Es donde estamos. |
+
+### No-objetivos de la v1
+- HTTP/3 / QUIC (fhttp lo soporta experimentalmente; se evalúa en v2).
+- Reemplazo literal de `requests` (no habrá `requests.adapters`).
+- Descifrado TLS ni nada que requiera claves.
+
+## Capas
+
+```
+python/tlsforge/          API pública (ctypes -> .so)
+        │
+   libtlsforge.so         ABI C: tf_session_new / tf_request / tf_response_read ...
+        │
+bridge/                   package main, //export, traducción JSON <-> Go
+        │
+core/                     motor: perfiles, sesión, transporte HTTP/1.1 y HTTP/2
+```
+
+## Perfiles soportados (v1)
+
+Nombres canónicos: los que existen en upstream (`tls-client v1.18.1`), que son
+la misma tabla que usa `utls`/`fhttp`. Los principales:
+
+```
+chrome_133   chrome_131   chrome_120   chrome_152   chrome_154
+firefox_148  firefox_147  firefox_135  firefox_120
+safari_27_2  safari_16_0  safari_ios_18_5  safari_ios_26_0  safari_ipad_15_6
+opera_91     brave_146    zalando_android_mobile  nike_ios_mobile
+```
+
+(`ProfileNames()` devuelve la lista completa; upstream añade perfiles sin que
+tengamos que tocar código.)
+
+Alias aceptados: `chrome` → último chrome, `firefox`, `safari`, `ios`, `ipad`,
+`opera`, `brave`, `android`, `default`.
+Cada perfil define, **de forma coherente entre sí**:
+1. `utls.ClientHelloID` (ClientHello / JA3 / JA4).
+2. ALPN.
+3. Fingerprint HTTP/2: SETTINGS iniciales y su orden, WINDOW_UPDATE, PRIORITY, tamaño de frame, orden de pseudo-cabeceras, tabla HPACK.
+4. Orden de cabeceras por defecto (`HeaderOrder`) y valores por defecto de `user-agent`, `sec-ch-ua`, `accept`, etc.
+5. Si el perfil es HTTP/1.1-only (okhttp puede ir en h2; configurable).
+
+## Qué hará a tlsforge mejor que curl_cffi / primp
+
+1. **HTTP/2 exacto, no aproximado.** SETTINGS y su orden, WINDOW_UPDATE, PRIORITY,
+   orden de pseudo-cabeceras y tabla HPACK por perfil. Es el fallo más común de
+   `curl_cffi` (nghttp2 parcheado a medias).
+2. **Perfiles como datos, no como código.** `profiles.json` generado desde upstream
+   (`utls`/`tls-client`) con un script; actualizar Chrome no exige recompilar ni
+   esperar release.
+3. **Autodiagnóstico por capa.** `Session.diagnose()` pide a un endpoint de eco qué
+   ven el servidor (JA3, JA4, SETTINGS, orden de cabeceras, protocolo) y lo compara
+   con el baseline del perfil. Dice *en qué capa* te detectan, en vez de adivinar.
+4. **HTTP/3 (QUIC)** con parámetros de transporte por perfil (F2). Ni `curl_cffi`
+   lo tiene. Requiere `quic-go` + utls; es un motor aparte, no un flag.
+5. **Capa 4 enchufable.** Turnstile/JS **no se resuelve sin navegador**, y eso no es
+   una limitación de esta librería sino del protocolo. Se expone
+   `Session(solver=callable|url)` para conectar un solver externo (el que ya exista)
+   cuando la respuesta sea un challenge; la librería nunca finge que lo resolvió.
+6. **Privada de verdad.** Sin telemetría, sin llamadas a casa, sin PyPI, sin
+   telemetría de "actualizar perfiles" en runtime. El `.so` se compila local.
+
+## Fases
+
+- **F1 (esta):** motor + puente + paquete Python + verificación de fingerprints.
+  Goal: `Session(impersonate="chrome_133").get("https://tls.peet.ws/api/all")`
+  devuelve ja3/ja4/http2 iguales a un Chrome real.
+- **F1.5:** `diagnose()`, comparación contra baseline, `profiles.json` generado,
+  hook `solver=` (sin implementar ningún solver), errores tipados de extremo a extremo.
+- **F2:** HTTP/3/QUIC con fingerprint de transporte; cookies persistentes, proxies
+  SOCKS5/HTTP con auth y rotación, streaming real, multipart, reintentos,
+  timeouts finos, cancelación.
+- **F3:** empaquetado (wheels manylinux), CI, distribución privada (repo interno),
+  y build reproducible del `.so` por plataforma.
+
+## Riesgos conocidos
+
+- `utls`/`fhttp` cambian de API entre versiones: pinear versiones y aislar en `core/profile.go`.
+- Los perfiles caducan (Chrome se actualiza cada 4 semanas): la tabla debe ser datos, no código disperso.
+- Un fingerprint TLS correcto con HTTP/2 incoherente **también** se detecta. Por eso `fhttp` es obligatorio, no opcional.
+- c-shared con cgo no permite `-race` ni `CGO_ENABLED=0`; documentar.

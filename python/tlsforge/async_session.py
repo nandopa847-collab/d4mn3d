@@ -1,0 +1,111 @@
+"""Asynchronous wrapper around :class:`tlsforge.Session`.
+
+The native ABI is blocking, so every call runs in a worker thread via
+:func:`asyncio.to_thread`.  Headers and cookies are shared with the underlying
+synchronous session.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any, Optional
+
+from .models import Response
+from .session import CookieJar, Session
+
+__all__ = ["AsyncSession"]
+
+
+class AsyncSession:
+    """``async`` counterpart of :class:`Session` with the same API."""
+
+    def __init__(
+        self,
+        impersonate: str = "chrome_133",
+        proxy: Optional[str] = None,
+        timeout: Any = 30.0,
+        verify: bool = True,
+        headers: Any = None,
+        http_version: str = "auto",
+        **kwargs: Any,
+    ) -> None:
+        self._session = Session(
+            impersonate=impersonate,
+            proxy=proxy,
+            timeout=timeout,
+            verify=verify,
+            headers=headers,
+            http_version=http_version,
+            **kwargs,
+        )
+
+    # -- shared state -------------------------------------------------
+    @property
+    def headers(self) -> dict:
+        return self._session.headers
+
+    @property
+    def cookies(self) -> CookieJar:
+        return self._session.cookies
+
+    @property
+    def impersonate(self) -> str:
+        return self._session.impersonate
+
+    @property
+    def proxy(self) -> Optional[str]:
+        return self._session.proxy
+
+    @property
+    def timeout(self) -> Any:
+        return self._session.timeout
+
+    @property
+    def verify(self) -> bool:
+        return self._session.verify
+
+    @property
+    def http_version(self) -> str:
+        return self._session.http_version
+
+    @property
+    def closed(self) -> bool:
+        return self._session.closed
+
+    # -- requests -----------------------------------------------------
+    async def request(self, method: str, url: str, **kwargs: Any) -> Response:
+        return await asyncio.to_thread(self._session.request, method, url, **kwargs)
+
+    async def get(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("GET", url, **kwargs)
+
+    async def post(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("POST", url, **kwargs)
+
+    async def put(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("PUT", url, **kwargs)
+
+    async def patch(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("PATCH", url, **kwargs)
+
+    async def delete(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("DELETE", url, **kwargs)
+
+    async def head(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("HEAD", url, **kwargs)
+
+    async def options(self, url: str, **kwargs: Any) -> Response:
+        return await self.request("OPTIONS", url, **kwargs)
+
+    # -- lifecycle ----------------------------------------------------
+    async def close(self) -> None:
+        await asyncio.to_thread(self._session.close)
+
+    async def __aenter__(self) -> "AsyncSession":
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self.close()
+
+    def __repr__(self) -> str:
+        return f"<AsyncSession {self._session!r}>"

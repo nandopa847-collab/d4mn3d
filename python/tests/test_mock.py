@@ -1,0 +1,370 @@
+"""End-to-end tests for the Python layer against a fake ``libtlsforge.so``.
+
+``mocklib.c`` implements the 16 ``tf_*`` functions with fixed responses, so
+these tests do not need the real Go engine.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+MOCK_SOURCE = Path(__file__).with_name("mocklib.c")
+MOCK_DIR = Path("/tmp/tlsforge_mock")
+MOCK_LIBRARY = MOCK_DIR / "libtlsforge_mock.so"
+
+# Allow running the tests from the repository root, not just from python/.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+# Must be set before the first Session() is created; _ffi loads lazily.
+os.environ["TLSFORGE_LIB"] = str(MOCK_LIBRARY)
+
+from tlsforge import (  # noqa: E402  (env var must be set first)
+    AsyncSession,
+    HTTPError,
+    Session,
+    TlsForgeConnectError,
+    TlsForgeError,
+    TlsForgeRedirectError,
+    TlsForgeTimeout,
+    TlsForgeTLSError,
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def mock_library() -> None:
+    MOCK_DIR.mkdir(parents=True, exist_ok=True)
+    stale = (
+        not MOCK_LIBRARY.is_file()
+        or MOCK_SOURCE.stat().st_mtime > MOCK_LIBRARY.stat().st_mtime
+    )
+    if stale:
+        gcc = shutil.which("gcc") or shutil.which("cc")
+        if not gcc:
+            pytest.skip("gcc is required to build the mock library")
+        subprocess.run(
+            [
+                gcc,
+                "-shared",
+                "-fPIC",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-o",
+                str(MOCK_LIBRARY),
+                str(MOCK_SOURCE),
+            ],
+            check=True,
+        )
+    assert MOCK_LIBRARY.is_file()
+
+
+def _sent_request(response) -> dict:
+    """The mock echoes the request JSON as the body of ``/echo`` URLs."""
+
+    return response.json()
+
+
+def _header_values(pairs, name: str):
+    return [value for key, value in pairs if key.lower() == name.lower()]
+
+
+# ---------------------------------------------------------------------------
+# basics
+# ---------------------------------------------------------------------------
+def test_get_basic() -> None:
+    with Session(impersonate="chrome_133") as session:
+        response = session.get("https://example.test/")
+
+        assert isinstance(response.status_code, int)
+        assert response.status_code == 200
+        assert response.ok
+        assert response.text == "hola mundo"
+        assert response.content == b"hola mundo"
+        assert response.url == "https://example.test/"
+        assert response.http_version == "HTTP/2.0"
+        assert response.conn_info["tls_version"] == "TLS 1.3"
+        assert response.conn_info["alpn"] == "h2"
+
+
+def test_response_headers_are_case_insensitive_and_multi_value() -> None:
+    with Session() as session:
+        response = session.get("https://example.test/")
+
+        assert response.headers["CONTENT-TYPE"] == "text/plain; charset=utf-8"
+        assert response.headers["content-type"] == "text/plain; charset=utf-8"
+        assert "Set-Cookie" in response.headers
+        assert response.headers.get_all("x-multi") == ["a", "b"]
+        assert response.headers["x-multi"] == "a, b"
+        assert response.headers.get("nope", "fallback") == "fallback"
+        with pytest.raises(KeyError):
+            _ = response.headers["nope"]
+
+        assert ("x-multi", "a") in response.raw_headers
+        assert ("x-multi", "b") in response.raw_headers
+        assert list(response.headers) == [
+            "content-type",
+            "x-multi",
+            "set-cookie",
+            "x-mock",
+        ]
+
+
+def test_params_doseq_and_existing_query() -> None:
+    with Session() as session:
+        response = session.get(
+            "https://example.test/echo?keep=1",
+            params={"a": 1, "b": [2, 3]},
+        )
+        sent = _sent_request(response)
+
+        assert sent["method"] == "GET"
+        assert sent["url"] == "https://example.test/echo?keep=1&a=1&b=2&b=3"
+
+
+def test_json_body() -> None:
+    with Session() as session:
+        response = session.post(
+            "https://example.test/echo",
+            json={"x": "ñ", "n": 1},
+        )
+        sent = _sent_request(response)
+
+        assert sent["method"] == "POST"
+        decoded = base64.b64decode(sent["body_b64"]).decode("utf-8")
+        assert json.loads(decoded) == {"x": "ñ", "n": 1}
+        assert _header_values(sent["headers"], "content-type") == ["application/json"]
+
+
+def test_form_body() -> None:
+    with Session() as session:
+        response = session.post(
+            "https://example.test/echo",
+            data={"a": "1", "b": "dos"},
+        )
+        sent = _sent_request(response)
+
+        assert base64.b64decode(sent["body_b64"]) == b"a=1&b=dos"
+        assert _header_values(sent["headers"], "content-type") == [
+            "application/x-www-form-urlencoded"
+        ]
+
+
+def test_bytes_body_untouched() -> None:
+    with Session() as session:
+        response = session.put("https://example.test/echo", data=b"\x00\x01\x02")
+        sent = _sent_request(response)
+
+        assert sent["method"] == "PUT"
+        assert base64.b64decode(sent["body_b64"]) == b"\x00\x01\x02"
+        assert _header_values(sent["headers"], "content-type") == []
+
+
+def test_header_order_is_preserved() -> None:
+    with Session() as session:
+        response = session.get(
+            "https://example.test/echo",
+            headers={"X-One": "1", "accept": "*/*", "X-Two": "2"},
+        )
+        sent = _sent_request(response)
+
+        assert [name for name, _ in sent["headers"]] == ["X-One", "accept", "X-Two"]
+
+
+def test_request_options_reach_the_bridge() -> None:
+    with Session(timeout=5.0) as session:
+        response = session.get(
+            "https://example.test/echo",
+            allow_redirects=False,
+            max_redirects=3,
+            timeout=1.5,
+            http_version="1.1",
+            proxy="http://127.0.0.1:9999",
+        )
+        sent = _sent_request(response)
+
+        assert sent["allow_redirects"] is False
+        assert sent["max_redirects"] == 3
+        assert sent["timeout_ms"] == 1500
+        assert sent["http_version"] == "1.1"
+        assert sent["proxy"] == "http://127.0.0.1:9999"
+        assert sent["stream"] is False
+
+
+# ---------------------------------------------------------------------------
+# cookies
+# ---------------------------------------------------------------------------
+def test_cookies_are_kept_between_requests() -> None:
+    with Session() as session:
+        session.get("https://example.test/hello")
+        assert session.cookies["session"] == "abc123"
+
+        response = session.get("https://example.test/echo")
+        sent = _sent_request(response)
+        assert _header_values(sent["headers"], "cookie") == ["session=abc123"]
+
+        # A user-provided cookie wins over the jar.
+        response = session.get(
+            "https://example.test/echo", headers={"Cookie": "manual=1"}
+        )
+        assert _header_values(_sent_request(response)["headers"], "cookie") == [
+            "manual=1"
+        ]
+
+
+def test_cookie_domain_and_path() -> None:
+    with Session() as session:
+        session.get("https://sub.example.test/hello")
+        # host-only cookie for sub.example.test is not sent to another host
+        response = session.get("https://other.test/echo")
+        assert _header_values(_sent_request(response)["headers"], "cookie") == []
+
+
+# ---------------------------------------------------------------------------
+# streaming / status / lifecycle
+# ---------------------------------------------------------------------------
+def test_iter_content_streaming() -> None:
+    with Session() as session:
+        response = session.get("https://example.test/", stream=True)
+        chunks = list(response.iter_content(chunk_size=4))
+
+        assert chunks == [b"hola", b" mun", b"do"]
+        assert b"".join(chunks) == b"hola mundo"
+
+
+def test_iter_content_on_buffered_response() -> None:
+    with Session() as session:
+        response = session.get("https://example.test/")
+        assert b"".join(response.iter_content(3)) == b"hola mundo"
+
+
+def test_raise_for_status() -> None:
+    with Session() as session:
+        response = session.get("https://example.test/status/404")
+        assert response.status_code == 404
+        assert not response.ok
+        with pytest.raises(HTTPError) as caught:
+            response.raise_for_status()
+        assert caught.value.response is response
+
+        ok = session.get("https://example.test/")
+        assert ok.raise_for_status() is None
+
+
+def test_context_manager_and_close() -> None:
+    session = Session()
+    with session as current:
+        assert current is session
+        assert not session.closed
+    assert session.closed
+
+    with pytest.raises(TlsForgeError):
+        session.get("https://example.test/")
+
+    session.close()  # idempotent
+
+
+def test_error_mapping() -> None:
+    with Session() as session:
+        with pytest.raises(TlsForgeTimeout) as timeout_error:
+            session.get("https://example.test/mock-timeout")
+        assert timeout_error.value.kind == "timeout"
+        assert timeout_error.value.message == "mock request timed out"
+
+        with pytest.raises(TlsForgeConnectError) as connect_error:
+            session.get("https://example.test/mock-connect")
+        assert connect_error.value.kind == "connect"
+
+        with pytest.raises(TlsForgeRedirectError) as redirect_error:
+            session.get("https://example.test/mock-redirect")
+        assert redirect_error.value.kind == "too_many_redirects"
+
+        with pytest.raises(TlsForgeError) as invalid_url_error:
+            session.get("https://example.test/mock-invalid-url")
+        assert invalid_url_error.value.kind == "invalid_url"
+
+        # The session remains usable after an error.
+        assert session.get("https://example.test/").text == "hola mundo"
+
+
+def test_json_error_with_kind_tls() -> None:
+    with Session() as session:
+        with pytest.raises(TlsForgeTLSError) as caught:
+            session.get("https://example.test/mock-tls")
+
+    error = caught.value
+    assert error.message == "mock handshake failure"
+    assert error.kind == "tls"
+    # The payload has no URL, so the request URL is used as fallback.
+    assert error.url == "https://example.test/mock-tls"
+
+
+def test_response_read_error_is_json_and_mapped() -> None:
+    with Session() as session:
+        response = session.get("https://example.test/mock-body-error", stream=True)
+        with pytest.raises(TlsForgeError) as caught:
+            list(response.iter_content(4))
+
+    assert caught.value.kind == "read"
+    assert caught.value.message == "mock body read failed"
+
+
+def test_session_creation_failure_uses_tf_last_error() -> None:
+    with pytest.raises(TlsForgeTLSError) as caught:
+        Session(fail_session=True)
+
+    error = caught.value
+    assert error.message == "mock session creation failed"
+    assert error.kind == "tls"
+
+
+# ---------------------------------------------------------------------------
+# async
+# ---------------------------------------------------------------------------
+def test_async_session() -> None:
+    async def run() -> None:
+        async with AsyncSession(impersonate="safari_26_3") as session:
+            assert not session.closed
+            response = await session.get(
+                "https://example.test/echo", params={"q": "a b"}
+            )
+            sent = _sent_request(response)
+            assert sent["url"] == "https://example.test/echo?q=a+b"
+            assert response.status_code == 200
+
+            # Cookies are shared with the underlying Session.
+            assert session.cookies["session"] == "abc123"
+            response = await session.post(
+                "https://example.test/echo", json={"hello": "world"}
+            )
+            sent = _sent_request(response)
+            assert _header_values(sent["headers"], "cookie") == ["session=abc123"]
+            assert sent["method"] == "POST"
+
+        assert session.closed
+
+    asyncio.run(run())
+
+
+def test_async_shortcuts_and_close() -> None:
+    async def run() -> None:
+        session = AsyncSession()
+        for method in ("get", "head"):
+            response = await getattr(session, method)("https://example.test/")
+            assert response.status_code == 200
+        await session.close()
+        assert session.closed
+        await session.close()
+
+        with pytest.raises(TlsForgeError):
+            await session.get("https://example.test/")
+
+    asyncio.run(run())

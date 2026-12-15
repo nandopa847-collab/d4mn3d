@@ -1,0 +1,46 @@
+"""tlsforge — HTTP client with real browser impersonation.
+
+Example::
+
+    from tlsforge import Session
+
+    with Session(impersonate="chrome_133") as s:
+        r = s.get("https://tls.peet.ws/api/all")
+        print(r.status_code, r.http_version, r.conn_info)
+        print(r.json())
+
+The native engine (``libtlsforge.so``) is loaded lazily on the first session.
+"""
+
+from __future__ import annotations
+
+from .async_session import AsyncSession
+from .exceptions import (
+    HTTPError,
+    TlsForgeConnectError,
+    TlsForgeError,
+    TlsForgeProxyError,
+    TlsForgeRedirectError,
+    TlsForgeTimeout,
+    TlsForgeTLSError,
+)
+from .models import CaseInsensitiveHeaders, Response
+from .session import CookieJar, Session
+
+__version__ = "0.1.0"
+
+__all__ = [
+    "__version__",
+    "Session",
+    "AsyncSession",
+    "Response",
+    "CaseInsensitiveHeaders",
+    "CookieJar",
+    "TlsForgeError",
+    "TlsForgeTimeout",
+    "TlsForgeConnectError",
+    "TlsForgeTLSError",
+    "TlsForgeProxyError",
+    "TlsForgeRedirectError",
+    "HTTPError",
+]

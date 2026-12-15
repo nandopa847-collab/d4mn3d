@@ -1,0 +1,222 @@
+# Contratos entre capas (NO romper sin actualizar este archivo)
+
+Todo el trabajo paralelo se apoya en estos contratos. Si algo no se puede cumplir,
+**se cambia este archivo primero** y se avisa; no se inventa una firma distinta.
+
+---
+
+## 1. Paquete Go `tlsforge/core`
+
+```go
+package core
+
+// ---------- Perfiles ----------
+type Profile struct {
+    Name           string            // "chrome_133"
+    ClientHello    utls.ClientHelloID
+    ALPN           []string          // ["h2","http/1.1"]
+    HTTP2          *HTTP2Spec        // nil => solo HTTP/1.1
+    HeaderOrder    []string          // orden canónico de cabeceras
+    DefaultHeaders [][2]string       // pares por defecto (user-agent, sec-ch-ua, ...)
+}
+
+type HTTP2Spec struct {
+    Settings          []HTTP2Setting // en el orden exacto del wire
+    WindowUpdate      uint32         // WINDOW_UPDATE inicial (0 = no enviar)
+    Priorities        []HTTP2Priority
+    PseudoOrder       []string       // [":method",":authority",":scheme",":path"]
+    HeaderTableSize   uint32
+    InitialWindowSize uint32
+    HeaderPriority    *HTTP2Priority
+    InitialStreamID   uint32
+    MaxFrameSize      uint32
+}
+
+type HTTP2Setting struct{ ID uint16; Value uint32 }
+type HTTP2Priority struct{ StreamID, StreamDep uint32; Weight uint8; Exclusive bool }
+
+// Perfiles válidos: los de upstream (tls-client v1.18.1). Principales:
+//   chrome_133 chrome_131 chrome_120 chrome_152 chrome_154
+//   firefox_148 firefox_147 firefox_135 firefox_120
+//   safari_27_2 safari_16_0 safari_ios_18_5 safari_ios_26_0 safari_ipad_15_6
+//   opera_91 brave_146 zalando_android_mobile nike_ios_mobile
+// Alias: chrome firefox safari ios ipad opera brave android default
+// ProfileNames() devuelve la lista completa.
+func ProfileByName(name string) (*Profile, error) // acepta alias
+func ProfileNames() []string
+func ResolveAlias(name string) string
+
+// ---------- Sesión ----------
+type SessionConfig struct {
+    Profile         string      `json:"profile"`
+    Proxy           string      `json:"proxy"`
+    TimeoutMS       int         `json:"timeout_ms"`
+    ConnectTimeoutMS int        `json:"connect_timeout_ms"`
+    Verify          *bool       `json:"verify"`
+    DefaultHeaders  [][2]string `json:"default_headers"`
+    HeaderOrder     []string    `json:"header_order"`
+    JA3             string      `json:"ja3"`      // opcional: JA3 crudo, gana sobre profile
+    ALPN            []string    `json:"alpn"`
+    HTTPVersion     string      `json:"http_version"` // "auto"|"1.1"|"2"
+    DisableHTTP2    bool        `json:"disable_http2"`
+}
+
+func NewSession(cfg SessionConfig) (*Session, error)
+func (s *Session) Do(req Request) (*Response, error) // bloqueante
+func (s *Session) Close() error
+
+// ---------- Petición ----------
+type Request struct {
+    Method          string      `json:"method"`
+    URL             string      `json:"url"`
+    Headers         [][2]string `json:"headers"`      // orden del usuario; se respeta
+    BodyB64         string      `json:"body_b64"`     // base64 estándar, "" = sin cuerpo
+    TimeoutMS       int         `json:"timeout_ms"`   // 0 = el de la sesión
+    AllowRedirects  *bool       `json:"allow_redirects"`
+    MaxRedirects    int         `json:"max_redirects"`
+    Proxy           string      `json:"proxy"`        // sobrescribe el de la sesión
+    HTTPVersion     string      `json:"http_version"`
+    Stream          bool        `json:"stream"`
+}
+
+// ---------- Respuesta ----------
+type Response struct {
+    Status  int
+    Headers [][2]string
+    Body    io.ReadCloser   // el llamador cierra
+    FinalURL string
+    Proto   string          // "HTTP/2.0" | "HTTP/1.1"
+    ConnInfo ConnInfo
+    Size    int64           // bytes del cuerpo YA descomprimido; -1 si no se conoce
+}
+
+type ConnInfo struct {
+    TLSVersion  string `json:"tls_version"`  // "TLS 1.3"
+    CipherSuite string `json:"cipher_suite"`
+    ALPN        string `json:"alpn"`
+    ServerName  string `json:"server_name"`
+    JA3         string `json:"ja3"`          // calculado del ClientHello real, si es posible
+}
+```
+
+Reglas:
+- `Do` es seguro para llamarse en concurrencia sobre la misma `Session`.
+- Redirects: 301/302/303 → GET y sin cuerpo; 307/308 → mismo método y cuerpo.
+  Nunca seguir un redirect que cambie de esquema `https`→`http`.
+- Cookies: jar por sesión (`net/http/cookiejar`), respetando `Set-Cookie`.
+- Descompresión: `gzip`, `deflate`, `br`, `zstd` según `Accept-Encoding` enviado.
+- Cabeceras: se envía en el orden canónico del perfil; un valor del usuario
+  sustituye al default **en su mismo sitio**; las cabeceras que el perfil no
+  conoce se añaden al final, en el orden del usuario. Los nombres viajan en
+  Title-Case por HTTP/1.1 y en minúsculas por HTTP/2 (fhttp lo normaliza).
+- Errores: `*core.Error{Kind: "timeout"|"connect"|"tls"|"proxy"|"too_many_redirects"|"invalid_url"|"read"|"unknown", Msg: "...", URL: "..."}` e implementa `error`.
+- Cero `panic` que cruce la ABI: todo se recupera dentro de `Do`.
+
+---
+
+## 2. ABI C (bridge/, genera `dist/libtlsforge.so` + `dist/libtlsforge.h`)
+
+Todas las funciones son `//export`. Prefijo `tf_`.
+**Toda `char*` devuelta se libera con `tf_free_string`.** Nunca devolver `NULL`
+donde el contrato diga `char*`: devolver `""`.
+
+```c
+char*  tf_version(void);
+char*  tf_last_error(void);                       // último error de CUALQUIER export, JSON {"kind","msg","url"}
+
+void*  tf_session_new(const char* config_json);   // NULL si error
+void   tf_session_free(void* s);
+char*  tf_session_error(void* s);                 // último error, "" si no hay
+char*  tf_session_id(void* s);                    // uuid corto, para debug
+
+void*  tf_request(void* s, const char* request_json); // NULL si error
+int    tf_response_status(void* r);
+char*  tf_response_headers(void* r);   // JSON: [["name","value"], ...] en orden
+char*  tf_response_url(void* r);
+char*  tf_response_proto(void* r);     // "HTTP/2.0"
+char*  tf_response_conn(void* r);      // JSON ConnInfo
+long long tf_response_read(void* r, char* buf, long long cap); // >0 bytes, 0 EOF, -1 error
+char*  tf_response_error(void* r);     // error de lectura, "" si no
+void   tf_response_close(void* r);
+
+void   tf_free_string(char* p);
+```
+
+**Envoltorio de error:** lo que devuelven `tf_session_error`, `tf_response_error` y
+`tf_last_error` es JSON: `{"kind":"...","msg":"...","url":"..."}`.
+**Sin error devuelven la cadena vacía `""`** (nunca un JSON con `kind:""`): así lo
+implementa el puente y así debe esperarlo Python. Una cadena plana NO es válida
+cuando hay error. `tf_last_error` cubre el caso en que `tf_session_new`
+devuelve `NULL` (sin sesión no hay dónde consultar el error) y es global con mutex.
+
+Notas de implementación obligatorias:
+- Los handles son `uintptr` de un `sync.Map` (no punteros Go directos): `tf_session_new` devuelve un `id` y se resuelve con `handles.Load(id)`. Si no, el GC mueve objetos y ctypes se rompe.
+- `tf_response_read` debe funcionar con `buf == NULL && cap == 0` devolviendo el tamaño total conocido (-1 si no se conoce).
+- Un `tf_request` bloqueante por hilo. Sin estado global mutable salvo un contador de handles.
+- Recuperar `panic` en cada export y convertirlo en error de sesión.
+
+---
+
+## 3. JSON de petición (lo que manda Python)
+
+```json
+{
+  "method": "GET",
+  "url": "https://tls.peet.ws/api/all",
+  "headers": [["accept", "*/*"], ["accept-language", "es-ES,es;q=0.9"]],
+  "body_b64": "",
+  "timeout_ms": 30000,
+  "allow_redirects": true,
+  "max_redirects": 10,
+  "proxy": "",
+  "http_version": "auto",
+  "stream": false
+}
+```
+
+## 4. JSON de configuración de sesión
+
+```json
+{
+  "profile": "chrome_133",
+  "proxy": "",
+  "timeout_ms": 30000,
+  "connect_timeout_ms": 10000,
+  "verify": true,
+  "default_headers": [["user-agent", "..."], ["sec-ch-ua", "..."]],
+  "header_order": ["user-agent", "accept", "..."],
+  "ja3": "",
+  "alpn": ["h2", "http/1.1"],
+  "http_version": "auto",
+  "disable_http2": false
+}
+```
+
+Campos desconocidos se ignoran (forward-compat).
+
+---
+
+## 5. Paquete Python `tlsforge`
+
+```python
+from tlsforge import Session, AsyncSession, Response
+
+s = Session(impersonate="chrome_133", proxy=None, timeout=30, verify=True)
+r = s.get("https://tls.peet.ws/api/all")
+r.status_code, r.headers, r.text, r.content, r.url, r.http_version, r.conn_info
+
+with Session(impersonate="firefox_135") as s: ...
+s.close()
+
+async with AsyncSession(impersonate="safari_18_0") as s:
+    r = await s.get("https://example.com")
+```
+
+Requisitos:
+- `tlsforge/_ffi.py`: carga del `.so` (busca en `TLSFORGE_LIB`, luego `dist/`, luego junto al paquete), declara `argtypes/restype`, envuelve strings y handles.
+- `Response`: `.status_code`, `.headers` (case-insensitive, multi-valor), `.content` (bytes), `.text` (decodifica por charset del header o utf-8), `.json()`, `.url`, `.http_version`, `.conn_info`, `.ok`, `.raise_for_status()`, `.iter_content(chunk_size)`, `.close()`, y de contexto.
+- Errores: `TlsForgeError` base; `TlsForgeTimeout`, `TlsForgeConnectError`, `TlsForgeTLSError`, `TlsForgeProxyError`, `TlsForgeRedirectError`; `raise_for_status` lanza `HTTPError` con `.response`.
+- `Session.request(method, url, headers=..., data=..., json=..., params=..., **kw)` + atajos `get/post/put/patch/delete/head/options`.
+- `params` → query string con `urllib.parse`; `json=` → body + `content-type: application/json`; `data=` dict → `application/x-www-form-urlencoded`; bytes/str → tal cual.
+- `headers` se preserva **en orden** (dict de Python conserva inserción). El orden importa: es parte del fingerprint.
+- Cookies: jar en Python por sesión (leer `Set-Cookie` de cada respuesta, mandar `cookie` en la siguiente si el usuario no puso una). Sin `jupyter` ni dependencias externas.
