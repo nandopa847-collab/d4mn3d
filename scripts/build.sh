@@ -3,7 +3,7 @@
 # Compila el puente c-shared de tlsforge y publica los artefactos donde los
 # busca el paquete Python (dist/ + Python/tlsforge/_lib/).
 #
-# Requisitos: Go >= 1.22 con cgo habilitado y un compilador C (gcc/clang).
+# Requisitos: Go 1.27+ con cgo habilitado y un compilador C (gcc/clang).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -49,6 +49,7 @@ mkdir -p "$DIST" "$PYLIB"
 echo "==> go build -buildmode=c-shared (version $VERSION)"
 CGO_ENABLED=1 go build \
 	-buildmode=c-shared \
+	-trimpath \
 	-ldflags "-X main.Version=$VERSION" \
 	-o "$DIST/$SO_NAME" \
 	./bridge

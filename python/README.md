@@ -63,7 +63,12 @@ s.close()
   (`tlsforge/cookies.py`): domain/path, `Secure`, `Expires`/`Max-Age`,
   `__Host-`/`__Secure-`, sufijos públicos, orden de envío como Chromium.
   `session.cookies` es dict-like (`set`, `get`, `get_dict`, `update`,
-  `delete`, `clear`, `to_list`).
+  `delete`, `clear`, `to_list`). `session.save_cookies("cookies.txt")` y
+  `session.load_cookies("cookies.txt")` usan el formato Netscape de
+  curl/curl_cffi. `Session(..., cookies={...})` siembra el jar.
+- `verify=` acepta `False` o la ruta a un bundle PEM de CA (como `requests`).
+- `impersonate=` se puede pasar en cada petición para usar otro perfil sin
+  cambiar de sesión.
 
 ### Subidas, auth, reintentos y redirecciones
 
@@ -128,6 +133,22 @@ asyncio.run(main())
 `AsyncSession` usa `asyncio.to_thread` sobre la ABI bloqueante y comparte
 cabeceras y cookies con su `Session` interna.
 
+### Autodiagnóstico
+
+```python
+with Session(impersonate="chrome_133") as s:
+    diag = s.diagnose()             # consulta https://tls.peet.ws/api/all
+    print(diag.summary)             # {"OK": 9, "DIFF": 0, "SKIP": 2, "MISSING": 0}
+    print(diag.verdict)
+    print(diag.to_dict())
+```
+
+Usa los baselines incluidos en `tlsforge/_data/baselines/`; puedes pasar otro
+con `baseline=` (dict o ruta JSON) y otra URL con `url=`. En Chromium el JA3 se
+marca `SKIP` porque el orden de extensiones varía por conexión; JA4 y el resto
+sí se comparan. `Diagnosis.differences` / `.critical_differences` devuelven las
+filas con `status`, `level`, `path`, `label`, `baseline`, `actual` y `note`.
+
 ### Errores
 
 ```python
@@ -188,9 +209,9 @@ Los tests usan un `.so` falso (`tests/mocklib.c`) que implementa las funciones
 
 ## Limitaciones (v1)
 
-- Linux x86_64.
-- Sin persistencia de cookies en disco ni multipart por streaming (el cuerpo se
-  arma en memoria).
-- `verify=False` desactiva la verificación TLS; no se acepta una ruta de CA.
-- Sin HTTP/3 (F2).
+- Linux x86_64 (fuente portable; cada plataforma necesita su `.so`).
+- Sin HTTP/3 (QUIC) todavía: se negocia HTTP/2 o HTTP/1.1 por TCP.
+- Multipart y cuerpos se arman en memoria; sin streaming de subida.
+- Sin rotación de proxies integrada (un proxy por sesión o por petición).
 - El hook de solver no incluye ningún solver: se lo conectas tú.
+- El paquete no está en PyPI; se instala desde el repo tras compilar el `.so`.

@@ -1,0 +1,75 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly fingerprint check against tls.peet.ws (does not gate PRs).
+    - cron: "23 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go engine
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt
+        run: |
+          unformatted="$(gofmt -l core bridge)"
+          if [ -n "$unformatted" ]; then
+            echo "These files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: go vet
+        run: go vet ./core/ ./bridge/
+      - name: go test
+        run: CGO_ENABLED=1 go test ./core/ -count=1
+
+  python:
+    name: Python API + local integration
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test deps
+        run: python -m pip install --upgrade pip pytest
+      - name: Build libtlsforge.so
+        run: ./scripts/build.sh
+      - name: Python unit tests (mock native lib)
+        run: PYTHONPATH=python python -m pytest python/tests -q
+      - name: Local integration tests (real .so, no network)
+        run: PYTHONPATH=python TLSFORGE_LIB="$PWD/dist/libtlsforge.so" python -m pytest tests -m "not network" -q
+
+  network-fingerprints:
+    name: Live fingerprint check (tls.peet.ws)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip pytest
+      - run: ./scripts/build.sh
+      - name: Network fingerprint tests
+        run: PYTHONPATH=python TLSFORGE_LIB="$PWD/dist/libtlsforge.so" python -m pytest tests -m network -q

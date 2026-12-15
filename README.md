@@ -50,13 +50,20 @@ El motor es Go porque ahí viven `utls` (ClientHello por perfil) y `fhttp`
 funcionan contra Cloudflare. Se compila una vez a un `.so`; desde Python no hay
 Go visible.
 
-## Instalación (desarrollo)
+## Instalación (desde el código)
+
+`tlsforge` todavía no está en PyPI: se instala desde el repositorio. Necesitas
+Go 1.27+ con cgo y un compilador C (gcc/clang); el paquete Python no tiene
+dependencias fuera de la stdlib.
 
 ```bash
-cd ~/proyectos/tlsforge
-./scripts/build.sh          # produce dist/libtlsforge.so y lo copia al paquete
-cd python && pip install -e .
+git clone <url-del-repo> tlsforge && cd tlsforge
+./scripts/build.sh          # compila dist/libtlsforge.so y lo copia a python/tlsforge/_lib/
+pip install ./python        # o: pip install -e python
 ```
+
+El `.so` se compila una vez y se puede empaquetar junto al paquete. En
+`tests/README.md` están los comandos para correr las pruebas.
 
 ## Perfiles
 
@@ -90,8 +97,11 @@ print(r.json()["tls"]["ja3_hash"])
   en Python, con las mismas reglas que un navegador (303 → GET, 307/308 conservan
   método y cuerpo, `https → http` rechazado).
 - Jar de cookies con reglas de navegador (RFC 6265bis + PSL): domain/path,
-  `__Host-`/`__Secure-`, borrado, orden de envío como Chromium; `Response.cookies`.
+  `__Host-`/`__Secure-`, borrado, orden de envío como Chromium; `Response.cookies`;
+  persistencia en `cookies.txt` de Netscape (`save_cookies` / `load_cookies`).
 - Reintentos (`retries=`, `retry_delay=`) y `default_headers=False`.
+- `verify="/ruta/ca.pem"` (como `requests`), `impersonate=` por petición y por
+  sesión, y `Session.diagnose()` para saber en qué capa te detectan.
 - HTTP/2 sale del mismo `fhttp` con SETTINGS, orden, WINDOW_UPDATE, PRIORITY y
   pseudo-cabeceras del perfil; `curl_cffi` depende de un nghttp2 parcheado.
 
@@ -135,6 +145,25 @@ s = Session(impersonate="chrome_133")
 s.cookies.set("cf_clearance", "...", domain="sitio.com")
 ```
 
+## Autodiagnóstico
+
+`Session.diagnose()` pide a `https://tls.peet.ws/api/all` lo que el servidor ve
+en el cable y lo compara con el baseline empaquetado del perfil:
+
+```python
+with Session(impersonate="chrome_133") as s:
+    diag = s.diagnose()
+    print(diag.summary)   # {'OK': 9, 'DIFF': 0, 'SKIP': 2, 'MISSING': 0}
+    print(diag.verdict)   # OK: chrome_133 coincide con el baseline...
+    for row in diag.critical_differences:
+        print(row["path"], row["baseline"], row["actual"])
+```
+
+Para Chrome/Edge/Opera/Brave el orden de extensiones TLS cambia en cada
+conexión (por eso JA3 varía y JA4 no), así que esa fila se marca `SKIP` con una
+nota; el resto de capas (JA4, TLS, HTTP/2, cabeceras) sí se exige. También hay
+`AsyncSession.diagnose()` y `diagnose_payload()` para comparar un JSON propio.
+
 ## Estado
 
 - [x] Arquitectura y contratos entre capas (`SPEC.md`, `CONTRACTS.md`)
@@ -144,8 +173,16 @@ s.cookies.set("cf_clearance", "...", domain="sitio.com")
 - [x] Verificación de fingerprints contra `tls.peet.ws` (`tests/` + baselines)
 - [x] API requests-like: multipart, auth, cookies, redirecciones con `history`,
   reintentos, `tlsforge.requests` estilo curl_cffi
-- [x] Pruebas: `go test ./core/`, 61 tests Python con `.so` falso, 9 e2e locales,
-  13 tests de red
-- [ ] HTTP/3 (QUIC) — fase F2
-- [ ] Persistencia de cookies en disco y multipart por streaming — F2
-- [ ] Distribución (¿`.so` opaco? ¿instalador?)
+- [x] `Session.diagnose()` con baselines empaquetados y reglas por navegador
+- [x] Persistencia de cookies (`cookies.txt`, estilo curl) y `verify=<ruta CA>`
+- [x] Pruebas: `go test ./core/`, 108 tests Python con `.so` falso, 29 tests
+  locales de integración sin red, 17 tests de red
+- [ ] HTTP/3 (QUIC) con fingerprint de transporte — fase F2
+- [ ] Multipart por streaming y proxies con rotación — fase F2
+- [ ] Empaquetado en wheels y publicación en PyPI — fase F3
+
+## Licencia y contribución
+
+MIT (`LICENSE`). Las guías de desarrollo, pruebas y actualización de baselines
+están en `CONTRIBUTING.md`. Sin telemetría y sin llamadas a casa: el único
+tráfico es el de tus peticiones (y el de `diagnose()` cuando lo invocas tú).

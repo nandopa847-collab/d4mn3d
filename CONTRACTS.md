@@ -12,12 +12,15 @@ package core
 
 // ---------- Perfiles ----------
 type Profile struct {
-    Name           string            // "chrome_133"
-    ClientHello    utls.ClientHelloID
-    ALPN           []string          // ["h2","http/1.1"]
-    HTTP2          *HTTP2Spec        // nil => solo HTTP/1.1
-    HeaderOrder    []string          // orden canónico de cabeceras
-    DefaultHeaders [][2]string       // pares por defecto (user-agent, sec-ch-ua, ...)
+    Name              string            // "chrome_133"
+    Family, Version   string            // "chrome", "133"
+    Platform          string            // "Linux" | "macOS" | "iOS" | ...
+    ClientHello       utls.ClientHelloID
+    ALPN              []string          // ["h2","http/1.1"]
+    HTTP2             *HTTP2Spec        // nil => solo HTTP/1.1
+    HeaderOrder       []string          // orden canónico de cabeceras
+    DefaultHeaders    [][2]string       // pares por defecto (user-agent, sec-ch-ua, ...)
+    ShuffleExtensions bool              // Chromium >=106 permuta extensiones por conexión
 }
 
 type HTTP2Spec struct {
@@ -57,9 +60,10 @@ type SessionConfig struct {
     HeaderOrder     []string    `json:"header_order"`
     JA3             string      `json:"ja3"`      // opcional: JA3 crudo, gana sobre profile
     ALPN            []string    `json:"alpn"`
-    HTTPVersion     string      `json:"http_version"` // "auto"|"1.1"|"2"
+    HTTPVersion     string      `json:"http_version"` // "auto"|"1.1"|"2" (acepta alias "1", "http2", "h2")
     DisableHTTP2    bool        `json:"disable_http2"`
     DisableDefaultHeaders bool  `json:"disable_default_headers"` // solo las cabeceras del usuario
+    CACertFile      string      `json:"ca_cert"` // PEM de CA (verify="ruta.pem"); "" = raíces del sistema
 }
 
 func NewSession(cfg SessionConfig) (*Session, error)
@@ -177,7 +181,8 @@ Notas de implementación obligatorias:
   "max_redirects": 10,
   "proxy": "",
   "http_version": "auto",
-  "stream": false
+  "stream": false,
+  "omit_headers": ["sec-fetch-user"]
 }
 ```
 
@@ -195,7 +200,9 @@ Notas de implementación obligatorias:
   "ja3": "",
   "alpn": ["h2", "http/1.1"],
   "http_version": "auto",
-  "disable_http2": false
+  "disable_http2": false,
+  "disable_default_headers": false,
+  "ca_cert": ""
 }
 ```
 
@@ -233,3 +240,6 @@ Requisitos:
 - `tlsforge.requests`: fachada estilo curl_cffi (`get/post/...` con `impersonate=`, sesión efímera por llamada) para migrar scripts sin cambios.
 - Alias de perfil: nombre upstream (`chrome_133`), familia (`chrome`), y estilo curl_cffi (`chrome133`, `safari15_5`).
 - Retos JS: `Session(solver=...)` acepta un callable `solver(challenge) -> solución` o un objeto con `.solve(challenge)`. El módulo `tlsforge.solver` detecta Cloudflare/Akamai/DataDome/PerimeterX/Incapsula/Kasada, entrega un `Challenge` (`url`, `status_code`, `headers`, `body`, `kind`) y normaliza la respuesta a `Solution(cookies, headers)`; se reintenta **una vez**. Sin solver, o con `None`, el reto se devuelve intacto. `stream=True` nunca invoca al solver.
+- Diagnóstico: `Session.diagnose(url=..., profile=None, baseline=None)` y `AsyncSession.diagnose(...)` devuelven un `Diagnosis` (o `diagnose_payload(payload, profile, url, baseline)`) comparando el JSON de peet.ws contra los baselines de `tlsforge/_data/baselines/`. Normaliza GREASE y marca `tls.ja3_hash` como `SKIP`/informativo en perfiles Chromium (orden de extensiones variable); `ja4` y el resto de campos críticos siguen siendo bloqueantes.
+- Cookies en disco: `CookieJar.save/load` y `Session/AsyncSession.save_cookies/load_cookies` usan formato Netscape `cookies.txt` (cabecera `#HttpOnly_` para HttpOnly, expiradas ignoradas). `Session(..., cookies={...})` siembra el jar. `verify` acepta `bool` o ruta PEM (`Session.ca_cert`).
+- `impersonate=` por petición en `Session.request(...)` usa handles alternativos cacheados en la sesión (se cierran con `close()`); en cada salto de redirección se recalculan `referer`, `sec-fetch-site`, `sec-fetch-user` (se omite con `omit_headers`) y `origin`, y en cambio de origen se descartan `authorization`, `proxy-authorization`, `cookie` y `host`.

@@ -16,9 +16,10 @@ API en Python inspirada en `requests` / `curl_cffi`.
 | Plataforma | Linux x86_64 primero; macOS/Windows después | Es donde estamos. |
 
 ### No-objetivos de la v1
-- HTTP/3 / QUIC (fhttp lo soporta experimentalmente; se evalúa en v2).
 - Reemplazo literal de `requests` (no habrá `requests.adapters`).
 - Descifrado TLS ni nada que requiera claves.
+- Ejecutar JavaScript o resolver captchas dentro de la librería (hay hook
+  `solver=` para conectar servicios externos).
 
 ## Capas
 
@@ -74,22 +75,26 @@ Cada perfil define, **de forma coherente entre sí**:
    una limitación de esta librería sino del protocolo. Se expone
    `Session(solver=callable|url)` para conectar un solver externo (el que ya exista)
    cuando la respuesta sea un challenge; la librería nunca finge que lo resolvió.
-6. **Privada de verdad.** Sin telemetría, sin llamadas a casa, sin PyPI, sin
-   telemetría de "actualizar perfiles" en runtime. El `.so` se compila local.
+6. **Abierta y sin telemetría.** Código público (MIT), sin llamadas a casa ni
+   "actualización de perfiles" en runtime. El `.so` se compila local desde el
+   código; el paquete Python solo usa la stdlib.
 
 ## Fases
 
 - **F1 (hecha):** motor + puente + paquete Python + verificación de fingerprints.
   Verificado: `Session(impersonate="chrome_133").get("https://tls.peet.ws/api/all")`
   devuelve ja3/ja4/http2 coherentes con Chrome real, y los perfiles difieren entre sí.
-- **F1.5 (en curso):** hook `solver=` y errores tipados de extremo a extremo **hechos**;
-  `diagnose()` vive por ahora en `scripts/fingerprint_core.py` (fuera del `.so`).
-- **F2:** HTTP/3/QUIC con fingerprint de transporte; cookies persistentes en disco,
+- **F1.5 (hecha):** hook `solver=` y errores tipados de extremo a extremo;
+  `Session.diagnose()` con baselines empaquetados y reglas por navegador (JA3
+  `SKIP` en Chromium, GREASE normalizado); cookies persistentes en
+  `cookies.txt`; `verify=<ruta CA>` también en HTTP/2; `impersonate=` por
+  petición; coherencia de cabeceras por salto de redirección.
+- **F2 (en curso):** HTTP/3/QUIC con parámetros de transporte por perfil,
   proxies con rotación, multipart por streaming, timeouts finos y cancelación.
-  (Multipart en memoria, reintentos, `auth`, redirecciones con `history` y la
-  fachada estilo curl_cffi ya están hechos.)
-- **F3:** empaquetado (wheels manylinux), CI, distribución privada (repo interno),
-  y build reproducible del `.so` por plataforma.
+  (Multipart en memoria, reintentos, `auth`, redirecciones con `history`,
+  cookies persistentes y la fachada estilo curl_cffi ya están hechos.)
+- **F3 (en curso):** CI (`.github/workflows/ci.yml`), documentación pública,
+  empaquetado (wheels manylinux) y build reproducible del `.so` por plataforma.
 
 ## Riesgos conocidos
 

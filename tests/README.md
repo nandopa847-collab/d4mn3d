@@ -18,9 +18,10 @@ tests/
   conftest.py               deja importables echo_server y fingerprint_core
   pytest.ini                registra el marker `network`
 scripts/
-  fingerprint_core.py       parser de peet.ws, normalización, comparación e impresión
+  fingerprint_core.py       wrapper de compatibilidad sobre tlsforge.diagnose
   fingerprint_report.py     CLI: generar baseline / comparar
   cloudflare_check.py       CLI: probar endpoints con challenge
+python/tlsforge/diagnose.py parser de peet.ws, normalización, comparación y reglas por perfil
 ```
 
 ## Requisitos
@@ -55,12 +56,14 @@ cifrados, `akamai_fingerprint`, `settings`, `window_update`, `priority`,
 Regenerar **todos** los perfiles:
 
 ```bash
-for p in chrome_133 chrome_131 chrome_120 chrome_115_pq \
-         firefox_148 firefox_120 safari_26_3 safari_16_0 \
-         ios_16_0 edge_106 opera_91 okhttp_android_11; do
+for p in chrome_133 chrome_131 chrome_120 chrome_152 \
+         firefox_148 firefox_147 firefox_120 \
+         safari_27_2 safari_16_0 safari_ios_18_5 \
+         opera_91 brave_146 zalando_android_mobile; do
   python scripts/fingerprint_report.py --profile "$p" \
       --out "tests/baselines/$p.json"
 done
+# y copia los cambios a python/tlsforge/_data/baselines/ (los usa Session.diagnose)
 ```
 
 > Un baseline generado con un cliente roto congela el error. Genéralo cuando el
@@ -89,7 +92,9 @@ Códigos de salida, útiles en CI:
 | 2 | falta `tlsforge`, error de red o respuesta con formato inesperado |
 
 Campos críticos: `ja3_hash`, `ja4`, `tls_version`, `alpn`, `settings_ids`,
-`window_update`, `priority`, `pseudo_order`.
+`window_update`, `priority`, `pseudo_order` (en Chrome/Edge/Opera/Brave
+`ja3_hash` se marca `SKIP` con nota porque el orden de extensiones TLS varía
+por conexión; JA4 sigue siendo crítico).
 Informativos (se muestran pero no rompen): `ciphers`, `akamai_fingerprint`,
 `header_order`.
 
@@ -122,7 +127,7 @@ cabeceras.
 
 | síntoma | causa probable |
 |---|---|
-| `ja3_hash` distinto | perfil `utls` incorrecto, o `utls` actualizó el ClientHello del navegador. Revisa la versión de `utls` y el `ClientHelloID` del perfil. |
+| `ja3_hash` distinto | perfil `utls` incorrecto, o `utls` actualizó el ClientHello del navegador. Revisa la versión de `utls` y el `ClientHelloID` del perfil. En Chromium no es crítico: solo cambia el orden de extensiones; mira `ja4`. |
 | `ja3_hash` OK pero `settings_ids` distinto | el TLS está bien, el HTTP/2 no: `fhttp` con `HTTP2Spec` mal configurado (orden o valores de SETTINGS). |
 | `settings_ids` OK pero `header_order` distinto | cabeceras por defecto del perfil (`DefaultHeaders`/`HeaderOrder`) o una cabecera añadida por la petición. |
 | `alpn` distinto | `["h2"]` vs `["h2","http/1.1"]`: revisa el ALPN del perfil y si se forzó `http_version`. |
