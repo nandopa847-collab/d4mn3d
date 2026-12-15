@@ -46,7 +46,7 @@ def request(
     impersonate: Optional[str] = None,
     proxy: Optional[str] = None,
     timeout: Any = 30.0,
-    verify: bool = True,
+    verify: Any = True,
     headers: Any = None,
     **kwargs: Any,
 ) -> Response:

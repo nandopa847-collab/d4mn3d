@@ -121,6 +121,7 @@ func (s *Session) dialTLS(ctx context.Context, network, addr string) (net.Conn, 
 		ServerName:         host,
 		InsecureSkipVerify: !s.verify,
 		NextProtos:         s.profile.ALPN,
+		RootCAs:            s.rootCAs,
 	}
 
 	// withDisableHttp3=true: we speak HTTP/2 over TCP, so the ClientHello must

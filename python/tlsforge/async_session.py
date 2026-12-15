@@ -25,7 +25,7 @@ class AsyncSession:
         impersonate: str = "chrome_133",
         proxy: Optional[str] = None,
         timeout: Any = 30.0,
-        verify: bool = True,
+        verify: Any = True,
         headers: Any = None,
         http_version: str = "auto",
         solver: Any = None,
@@ -68,6 +68,10 @@ class AsyncSession:
         return self._session.verify
 
     @property
+    def ca_cert(self):
+        return self._session.ca_cert
+
+    @property
     def http_version(self) -> str:
         return self._session.http_version
 
@@ -100,7 +104,16 @@ class AsyncSession:
     async def options(self, url: str, **kwargs: Any) -> Response:
         return await self.request("OPTIONS", url, **kwargs)
 
-    # -- lifecycle ----------------------------------------------------
+    # -- cookies ------------------------------------------------------
+    async def save_cookies(self, path: Any) -> None:
+        await asyncio.to_thread(self._session.save_cookies, path)
+
+    async def load_cookies(self, path: Any, *, replace: bool = False) -> int:
+        return await asyncio.to_thread(
+            self._session.load_cookies, path, replace=replace
+        )
+
+    # -- diagnostics / lifecycle --------------------------------------
     async def diagnose(
         self, url: str = DEFAULT_DIAGNOSE_URL, **kwargs: Any
     ) -> Diagnosis:

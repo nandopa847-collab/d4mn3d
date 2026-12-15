@@ -834,3 +834,31 @@ def test_per_request_impersonate_uses_cached_alternate_handle(monkeypatch: pytes
         assert len(session._alt_handles) == 1
 
     assert len(closed) >= 2
+
+
+def test_session_verify_path_sets_ca_cert(tmp_path) -> None:
+    bundle = tmp_path / "ca.pem"
+    bundle.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
+
+    with Session(impersonate="chrome_133", verify=str(bundle)) as session:
+        assert session.verify is True
+        assert session.ca_cert == str(bundle)
+        assert session._base_config["ca_cert"] == str(bundle)
+
+    with Session(impersonate="chrome_133", verify=False) as session:
+        assert session.verify is False
+        assert session.ca_cert is None
+        assert session._base_config["ca_cert"] == ""
+
+
+def test_session_cookies_init_and_persistence(tmp_path) -> None:
+    path = tmp_path / "jar.txt"
+    with Session(impersonate="chrome_133", cookies={"a": "1"}) as session:
+        assert session.cookies.get_dict() == {"a": "1"}
+        session.cookies.set("b", "2", domain="example.com", path="/")
+        session.save_cookies(path)
+
+    with Session(impersonate="chrome_133") as restored:
+        assert restored.load_cookies(path) == 2
+        assert restored.cookies.get("a") == "1"
+        assert restored.cookies.get("b", domain="example.com") == "2"

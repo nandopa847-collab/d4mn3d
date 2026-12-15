@@ -315,3 +315,82 @@ def test_multiple_set_cookie_headers_all_land_in_the_jar() -> None:
         assert _set(jar, header, "https://example.com/app")
     assert jar.get_dict() == {"a": "1", "q": '"x y"', "jwt": "a=b=="}
     assert jar.header_for("https://example.com/app/page") == 'q="x y"; a=1; jwt=a=b=='
+
+
+# ---------------------------------------------------------------------------
+# Netscape cookies.txt persistence
+# ---------------------------------------------------------------------------
+def test_save_and_load_netscape_cookies(tmp_path) -> None:
+    import time
+
+    jar = CookieJar()
+    jar.set("host", "1", domain="example.com")
+    jar.set(
+        "dom",
+        "2",
+        domain=".example.com",
+        path="/app",
+        secure=True,
+        http_only=True,
+        expires=time.time() + 3600,
+    )
+    jar.set("other", "3", domain="other.test", path="/")
+    out = tmp_path / "sub" / "cookies.txt"
+    jar.save(out)
+
+    text = out.read_text(encoding="utf-8")
+    assert text.startswith("# Netscape HTTP Cookie File\n")
+    assert "#HttpOnly_.example.com\tTRUE\t/app\tTRUE\t" in text
+    assert "example.com\tFALSE\t/\tFALSE\t0\thost\t1" in text
+    assert "other.test\tFALSE\t/\tFALSE\t0\tother\t3" in text
+
+    loaded = CookieJar()
+    assert loaded.load(out) == 3
+
+    # Host-only cookie goes to the exact host, not subdomains; domain cookie
+    # goes to subdomains and keeps Secure/HttpOnly/expiry.
+    assert "host=1" in loaded.header_for("https://example.com/")
+    assert "host=1" not in loaded.header_for("https://sub.example.com/")
+    assert "dom=2" in loaded.header_for("https://sub.example.com/app/page")
+    assert "dom=2" not in loaded.header_for("http://sub.example.com/app/page")
+    record = next(c for c in loaded.to_list() if c["name"] == "dom")
+    assert record["host_only"] is False
+    assert record["secure"] is True and record["http_only"] is True
+    assert record["expires"] and record["expires"] > time.time()
+
+    # replace=True swaps the jar contents.
+    other = CookieJar()
+    other.set("stale", "x", domain="stale.test")
+    assert other.load(out, replace=True) == 3
+    assert other.get("stale") is None
+
+
+def test_load_netscape_skips_expired_and_malformed(tmp_path) -> None:
+    path = tmp_path / "cookies.txt"
+    path.write_text(
+        "\n".join(
+            [
+                "# Netscape HTTP Cookie File",
+                "# a comment",
+                ".example.com\tTRUE\t/\tFALSE\t1\told\tgone",
+                ".example.com\tTRUE\t/\tFALSE\t0\tfresh\tok",
+                "only\ttwo",
+                "",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    jar = CookieJar()
+    assert jar.load(path) == 1
+    assert jar.get_dict() == {"fresh": "ok"}
+    assert jar.get("old") is None
+
+
+def test_save_roundtrips_session_wide_cookie(tmp_path) -> None:
+    jar = CookieJar()
+    jar.set("global", "yes")
+    path = tmp_path / "cookies.txt"
+    jar.save(path)
+    other = CookieJar()
+    assert other.load(path) == 1
+    assert other.header_for("https://anything.test/") == "global=yes"

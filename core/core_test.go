@@ -2,11 +2,23 @@ package core
 
 import (
 	"compress/gzip"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	stdtls "crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	fhttp "github.com/bogdanfinn/fhttp"
 )
@@ -310,5 +322,96 @@ func TestSafariIOSUserAgent(t *testing.T) {
 	}
 	if !strings.HasSuffix(ua, "Version/18.5 Mobile/15E148 Safari/604.1") {
 		t.Errorf("iOS UA = %q", ua)
+	}
+}
+
+func TestCACertFileVerifiesServer(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "tlsforge test"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	cert, err := stdtls.X509KeyPair(certPEM, keyPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/hello", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("secure ok"))
+	})
+	srv := httptest.NewUnstartedServer(mux)
+	srv.TLS = &stdtls.Config{Certificates: []stdtls.Certificate{cert}}
+	srv.StartTLS()
+	defer srv.Close()
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	verify := true
+	s, err := NewSession(SessionConfig{
+		Profile:     "chrome_133",
+		Verify:      &verify,
+		CACertFile:  caFile,
+		HTTPVersion: "1.1",
+	})
+	if err != nil {
+		t.Fatalf("NewSession with CA: %v", err)
+	}
+	defer s.Close()
+	resp, err := s.Do(Request{Method: "GET", URL: srv.URL + "/hello"})
+	if err != nil {
+		t.Fatalf("GET with custom CA: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.Status != 200 || string(body) != "secure ok" {
+		t.Fatalf("GET with custom CA -> %d %q", resp.Status, body)
+	}
+
+	// Without the custom CA the same self-signed server must fail.
+	untrusted, err := NewSession(SessionConfig{
+		Profile:     "chrome_133",
+		Verify:      &verify,
+		HTTPVersion: "1.1",
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	defer untrusted.Close()
+	if _, err := untrusted.Do(Request{Method: "GET", URL: srv.URL + "/hello"}); err == nil {
+		t.Fatal("expected TLS verification error without custom CA")
+	}
+
+	// A missing/invalid CA bundle fails session creation.
+	if _, err := NewSession(SessionConfig{
+		Profile:    "chrome_133",
+		Verify:     &verify,
+		CACertFile: filepath.Join(t.TempDir(), "missing.pem"),
+	}); err == nil {
+		t.Fatal("expected error for missing ca_cert file")
 	}
 }

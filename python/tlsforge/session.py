@@ -365,7 +365,7 @@ class Session:
         impersonate: str = "chrome_133",
         proxy: Optional[str] = None,
         timeout: Any = 30.0,
-        verify: bool = True,
+        verify: Any = True,
         headers: Any = None,
         http_version: str = "auto",
         default_headers: bool = True,
@@ -375,7 +375,13 @@ class Session:
         self.impersonate = impersonate or "chrome_133"
         self.proxy = proxy
         self.http_version = _normalize_http_version(http_version)
-        self.verify = bool(verify)
+        # verify is a bool, or a path to a PEM CA bundle (like requests).
+        self.ca_cert: Optional[str] = None
+        if isinstance(verify, (str, bytes, os.PathLike)):
+            self.ca_cert = os.fsdecode(os.fspath(verify))
+            self.verify = True
+        else:
+            self.verify = bool(verify)
         self.default_headers = bool(default_headers)
         self._uses_fetch_headers = _profile_uses_fetch_headers(self.impersonate)
         self._default_pairs = _headers_to_pairs(headers)
@@ -383,6 +389,9 @@ class Session:
             name: value for name, value in self._default_pairs
         }
         self.cookies = CookieJar()
+        initial_cookies = kwargs.pop("cookies", None)
+        if initial_cookies is not None:
+            self.cookies.update(initial_cookies)
         self._solver = as_solver(solver)
         self._closed = False
         self._handle: Optional[int] = None
@@ -406,6 +415,7 @@ class Session:
             "timeout_ms": _to_ms(timeout),
             "connect_timeout_ms": _to_ms(self._connect_timeout),
             "verify": self.verify,
+            "ca_cert": self.ca_cert or "",
             "default_headers": list(self._default_pairs),
             "header_order": _as_list(kwargs.pop("header_order", None)),
             "ja3": kwargs.pop("ja3", "") or "",
@@ -865,6 +875,16 @@ class Session:
         handle = self._lib.session_new(config)
         self._alt_handles[key] = handle
         return handle
+
+    def save_cookies(self, path: Any) -> None:
+        """Persist the session's cookie jar as Netscape ``cookies.txt``."""
+
+        self.cookies.save(path)
+
+    def load_cookies(self, path: Any, *, replace: bool = False) -> int:
+        """Load cookies from a Netscape ``cookies.txt``; return how many."""
+
+        return self.cookies.load(path, replace=replace)
 
     # -- lifecycle ----------------------------------------------------
     def close(self) -> None:
