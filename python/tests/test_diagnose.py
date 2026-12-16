@@ -219,17 +219,23 @@ def test_grease_ciphers_compare_equal_across_random_values() -> None:
     assert rows[0]["status"] == "OK"
 
 
-def test_non_chromium_keeps_ja3_strict() -> None:
+def test_peetprint_is_strict_and_ja3_is_informational() -> None:
     payload = _fixture_payload()
     baseline = normalize_peet(payload, profile="firefox_148")
     changed = json.loads(json.dumps(payload))
     changed["tls"]["ja3_hash"] = "0" * 32
+    changed["tls"]["peetprint_hash"] = "1" * 32
     from damned.diagnose import diagnose_payload
 
     diagnosis = diagnose_payload(changed, profile="firefox_148", baseline=baseline)
     assert diagnosis.ok is False
-    ja3 = next(row for row in diagnosis.rows if row["path"] == "tls.ja3_hash")
-    assert ja3["status"] == "DIFF"
+    rows = {row["path"]: row for row in diagnosis.rows}
+    # peetprint ignores extension order/GREASE, so it is the field that must
+    # match; JA3 legitimately changes for Chromium and is informational.
+    assert rows["tls.peetprint_hash"]["level"] == "critical"
+    assert rows["tls.peetprint_hash"]["status"] == "DIFF"
+    assert rows["tls.ja3_hash"]["level"] == "info"
+    assert rows["tls.ja3_hash"]["status"] == "DIFF"
 
 
 def test_alpn_fallback_maps_http3_versions() -> None:

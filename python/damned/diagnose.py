@@ -61,10 +61,17 @@ PSEUDO_BY_LETTER = {
 #   info     -> se imprime el DIFF pero no rompe (depende de cabeceras de la
 #               petición o de detalles del servidor)
 COMPARE_FIELDS = [
-    ("tls.ja3_hash", "ja3_hash", "critical"),
+    # peetprint hashes the whole ClientHello ignoring extension order and
+    # GREASE, so it is stable for Chromium (which permutes extensions on every
+    # connection) and still catches a profile that drifts, e.g. a different
+    # trust-anchor list.
+    ("tls.peetprint_hash", "peetprint", "critical"),
     ("tls.ja4", "ja4", "critical"),
     ("tls.tls_version", "tls_version", "critical"),
     ("tls.alpn", "alpn", "critical"),
+    # JA3 includes the extension order: informational for Chromium, whose
+    # JA3 changes legitimately on every connection.
+    ("tls.ja3_hash", "ja3_hash", "info"),
     ("tls.ciphers", "cipher_suites", "info"),
     ("http2.akamai_fingerprint", "akamai", "info"),
     ("http2.settings_ids", "settings", "critical"),
