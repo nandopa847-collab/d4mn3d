@@ -164,12 +164,15 @@ with Session(impersonate="firefox_155", http_version="3only") as s:
   `"3only"`, `"h3only"`, `"http/3only"`, `"http/3-only"`. Con `http://` solo
   hay HTTP/1.1/2 (el modo estricto devuelve `invalid_url`).
 - **Proxies y HTTP/3:** `socks5://`/`socks5h://` que soporten UDP ASSOCIATE
-  tunelizan QUIC por el relay SOCKS5. Los proxies `http://`/`https://` son solo
-  TCP; en modo `"3"` se intenta QUIC y, si no hay relay UDP, se cae a HTTP/2/1.1
-  **por el mismo proxy** (nunca se manda UDP directo). En modo `"3only"` se
+  tunelizan QUIC por el relay SOCKS5. Los proxies `http://`/`https://` usan
+  **MASQUE CONNECT-UDP** (RFC 9298) sobre HTTP/2: `http://` por h2c y `https://`
+  por TLS con ALPN `h2`. El proxy debe anunciar
+  `SETTINGS_ENABLE_CONNECT_PROTOCOL` (RFC 9220); si no lo hace, el túnel no se
+  abre. Se usa un túnel por conexión QUIC (contexto 0 = destino) y **nunca se
+  manda UDP directo**: en modo `"3"` se intenta QUIC y, si el proxy no ofrece
+  túnel, se cae a HTTP/2/1.1 **por el mismo proxy**; en modo `"3only"` se
   devuelve error `proxy`. Un proxy que acepte UDP ASSOCIATE pero descarte los
-  paquetes QUIC tampoco sirve; hace falta un SOCKS5-UDP/MASQUE funcional o un
-  relay propio UDP-sobre-TCP.
+  paquetes QUIC tampoco sirve; hace falta un SOCKS5-UDP o un MASQUE funcional.
 
 ## Cloudflare y los retos JS
 
@@ -249,7 +252,8 @@ nota; el resto de capas (JA4, TLS, HTTP/2, cabeceras) sí se exige. También hay
 - [x] Pruebas: `go test ./core/`, 143 tests Python con `.so` falso, 43 tests
   locales de integración sin red y tests de red (fingerprints + HTTP/3)
 - [x] HTTP/3 (QUIC) con fingerprint de transporte por perfil — fase F2
-- [ ] MASQUE/CONNECT-UDP para HTTP/3 real sobre proxies `http://`/`https://`
+- [x] HTTP/3 sobre proxies `http://`/`https://` con MASQUE CONNECT-UDP (con
+  fallback H2/H1 por el mismo proxy, sin UDP directo)
 - [ ] Empaquetado en wheels manylinux y publicación en PyPI — fase F3
 
 ## Licencia y contribución

@@ -160,10 +160,10 @@ with Session(impersonate="firefox_155", http_version="3only") as s:
 ```
 
 Con `http_version="3"` se intenta QUIC y, si falla, se reintenta sobre
-HTTP/2/1.1 por TCP (o por el mismo proxy si es TCP-only). `"3only"` no hace
-fallback. Los proxies `socks5://`/`socks5h://` con UDP ASSOCIATE pueden
-transportar QUIC; los `http://`/`https://` son TCP-only y en modo `"3"` caen a
-HTTP/2/1.1 sin filtrar UDP directo.
+HTTP/2/1.1 por TCP (o por el mismo proxy). `"3only"` no hace fallback. Los
+proxies `socks5://`/`socks5h://` con UDP ASSOCIATE transportan QUIC, y los
+`http://`/`https://` lo hacen con MASQUE CONNECT-UDP sobre HTTP/2; si el proxy
+no ofrece túnel, en modo `"3"` se cae a HTTP/2/1.1 sin filtrar UDP directo.
 
 ### Async
 
@@ -260,9 +260,10 @@ Los tests usan un `.so` falso (`tests/mocklib.c`) que implementa las funciones
 ## Limitaciones (v1)
 
 - Linux x86_64 (fuente portable; cada plataforma necesita su `.so`).
-- HTTP/3 requiere un servidor/proxy con QUIC; sobre proxies TCP-only se usa
-  HTTP/2/1.1. HTTP/3 real sobre proxies `http://`/`https://` necesita
-  MASQUE/CONNECT-UDP o un relay UDP-sobre-TCP (pendiente).
+- HTTP/3 sobre proxy: `socks5://`/`socks5h://` con UDP ASSOCIATE, o
+  `http://`/`https://` con MASQUE CONNECT-UDP (RFC 9298) sobre HTTP/2. Sin
+  túnel UDP disponible se usa HTTP/2/1.1 por el mismo proxy; nunca se manda
+  UDP directo.
 - Los cuerpos `data=`/`content=` en memoria no hacen streaming; `files=` sí.
   Una fuente no seekable no se puede reproducir en redirects 307/308 ni en
   reintentos.

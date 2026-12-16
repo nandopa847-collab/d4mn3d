@@ -79,9 +79,9 @@ func (d *h3Dialer) closeAll() {
 	}
 }
 
-func proxyCarriesUDP(scheme string) bool {
+func proxySupportsUDP(scheme string) bool {
 	switch strings.ToLower(scheme) {
-	case "socks5", "socks5h":
+	case "socks5", "socks5h", "http", "https":
 		return true
 	}
 	return false
@@ -173,13 +173,19 @@ func (d *h3Dialer) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cf
 		pc = udpConn
 	} else {
 		scheme := strings.ToLower(s.proxyURL.Scheme)
-		if !proxyCarriesUDP(scheme) {
+		switch scheme {
+		case "socks5", "socks5h":
+			pc, err = d.dialSocks5UDP(ctx, s.proxyURL)
+		case "http", "https":
+			// MASQUE CONNECT-UDP over the proxy's HTTP/2 endpoint.  No direct
+			// UDP socket is ever opened on this path.
+			pc, err = d.dialMasqueUDP(ctx, s.proxyURL, target)
+		default:
 			return nil, &Error{
 				Kind: "proxy",
-				Msg:  fmt.Sprintf("http3: proxy scheme %q carries TCP only; use SOCKS5 with UDP ASSOCIATE or a UDP-capable relay", scheme),
+				Msg:  fmt.Sprintf("http3: proxy scheme %q cannot carry UDP; use SOCKS5, http:// or https:// with MASQUE", scheme),
 			}
 		}
-		pc, err = d.dialSocks5UDP(ctx, s.proxyURL)
 		if err != nil {
 			return nil, err
 		}
@@ -279,12 +285,12 @@ func (s *Session) buildH3Transport() error {
 	if spec == nil {
 		return nil
 	}
-	if s.proxyURL != nil && !proxyCarriesUDP(s.proxyURL.Scheme) {
+	if s.proxyURL != nil && !proxySupportsUDP(s.proxyURL.Scheme) {
 		s.h3 = nil
 		s.h3Err = &Error{
 			Kind: "proxy",
 			Msg: fmt.Sprintf(
-				"http3: proxy scheme %q carries TCP only; HTTP/3 needs a proxy with UDP support (SOCKS5 UDP ASSOCIATE, MASQUE CONNECT-UDP, or a UDP-capable relay)",
+				"http3: proxy scheme %q cannot carry UDP; use SOCKS5 (UDP ASSOCIATE), http:// or https:// (MASQUE CONNECT-UDP)",
 				s.proxyURL.Scheme,
 			),
 		}

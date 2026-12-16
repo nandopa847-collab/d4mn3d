@@ -85,8 +85,9 @@ Cada perfil define, **de forma coherente entre sí**:
    Ni `curl_cffi` lo tiene. Usa un fork local de `quic-go` + `utls` con
    ClientHello/TP/SETTINGS/GREASE/PRIORITY_UPDATE por familia; modo `"3"` con
    fallback a H2/H1 y `"3only"` estricto. Safari H3 usa supuestos conservadores
-   (sin captura directa). Sobre proxies TCP-only no se manda UDP directo: se cae
-   a H2/H1 por el mismo proxy o falla en estricto.
+   (sin captura directa). Sobre proxies no se manda UDP directo: `http://`/
+   `https://` usan MASQUE CONNECT-UDP sobre HTTP/2 y, si el proxy no ofrece túnel,
+   se cae a H2/H1 por el mismo proxy o falla en estricto.
 5. **Capa 4 enchufable.** Turnstile/JS **no se resuelve sin navegador**, y eso no es
    una limitación de esta librería sino del protocolo. Se expone
    `Session(solver=callable|url)` para conectar un solver externo (el que ya exista)
@@ -107,13 +108,14 @@ Cada perfil define, **de forma coherente entre sí**:
   petición; coherencia de cabeceras por salto de redirección.
 - **F2 (casi cerrada):** HTTP/3/QUIC con parámetros de transporte por perfil
   implementado (Chrome 155 / Firefox 144-155 capturados; Safari conservador;
-  fallback H2/H1 y solo HTTPS estricto; proxy SOCKS5 UDP ASSOCIATE con rechazo
-  explícito de UDP directo). También están hechos el multipart por streaming,
+  fallback H2/H1 y solo HTTPS estricto; proxy SOCKS5 UDP ASSOCIATE y MASQUE
+  CONNECT-UDP sobre HTTP/2 para `http://`/`https://`, con rechazo explícito de
+  UDP directo). También están hechos el multipart por streaming,
   los timeouts finos (connect separado, inactividad de cabeceras y timeout
   ocioso por lectura), la cancelación (`cancel_event`/tareas async) y la
-  rotación round-robin de proxies. Queda MASQUE/CONNECT-UDP (o un relay
-  UDP-sobre-TCP) para HTTP/3 real sobre proxies `http://`/`https://`, y
-  health-check/reintento de proxy.
+  rotación round-robin de proxies. Queda health-check/reintento de proxy y
+  validar MASQUE contra un proveedor real (los de prueba descartan QUIC o
+  rechazan UDP ASSOCIATE).
 - **F3 (en curso):** CI (`.github/workflows/ci.yml`) y release
   (`.github/workflows/release.yml`) con wheel `py3-none-manylinux_2_28_x86_64`
   que empaqueta `libdamned.so`, comprobación de tag/versión y smoke test;
