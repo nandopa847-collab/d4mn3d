@@ -1,5 +1,20 @@
 name: Release
 
+# Un tag v* publica en PyPI y crea el GitHub Release con todas las ruedas.
+#
+# Antes del primer tag, ejecuta a mano el workflow CI (botón "Run workflow"):
+# su job "Wheels (todas las plataformas)" compila las cinco ruedas sin publicar
+# nada, y así se comprueba macOS/Windows/arm64 en verde.
+#
+# Requisitos en PyPI (una sola vez):
+#   Your projects -> damned -> Publishing -> Add a pending publisher:
+#     Publisher:      GitHub
+#     Owner:          <tu usuario u organización>
+#     Repository:     <nombre del repo>
+#     Workflow name:  release.yml
+#     Environment:    pypi
+# Los detalles completos están en docs/RELEASING.md.
+
 on:
   push:
     tags: ["v*"]
@@ -10,85 +25,8 @@ permissions:
 
 jobs:
   wheel:
-    name: manylinux wheel (x86_64)
-    runs-on: ubuntu-latest
-    container: quay.io/pypa/manylinux_2_28_x86_64
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # git describe --tags para la versión embebida
-
-      - name: Check tag matches pyproject version
-        if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          set -euo pipefail
-          version="$(/opt/python/cp312-cp312/bin/python - <<'PY'
-          import pathlib, tomllib
-          data = tomllib.loads(pathlib.Path("python/pyproject.toml").read_text())
-          print(data["project"]["version"])
-          PY
-          )"
-          if [ "v${version}" != "${GITHUB_REF_NAME}" ]; then
-            echo "error: el tag ${GITHUB_REF_NAME} no coincide con la versión ${version}" >&2
-            exit 1
-          fi
-
-      - name: Install Go
-        run: |
-          set -euo pipefail
-          go_version="$(sed -n 's/^go //p' go.mod)"
-          curl -fsSL "https://go.dev/dl/go${go_version}.linux-amd64.tar.gz" -o /tmp/go.tgz
-          tar -C /opt -xzf /tmp/go.tgz
-          echo "/opt/go/bin" >> "$GITHUB_PATH"
-
-      - name: Build native engine
-        run: |
-          set -euo pipefail
-          export PATH="/opt/go/bin:$PATH"
-          ./scripts/build.sh
-
-      - name: Build wheel
-        run: |
-          set -euo pipefail
-          PY=/opt/python/cp312-cp312/bin/python
-          "$PY" -m pip install --quiet --upgrade pip "setuptools>=77" build
-          rm -rf build/wheel
-          "$PY" -m build --wheel --no-isolation --outdir build/wheel python
-
-      - name: Audit and retag as manylinux
-        run: |
-          set -euo pipefail
-          PY=/opt/python/cp312-cp312/bin/python
-          rm -rf build/repaired
-          # auditwheel needs patchelf even when there is nothing to bundle.
-          "$PY" -m pip install --quiet auditwheel patchelf
-          export PATH="$(dirname "$PY"):$PATH"
-          "$PY" -m auditwheel repair build/wheel/damned-*.whl -w build/repaired
-          wheel="$(ls build/repaired/damned-*.whl)"
-          case "$(basename "$wheel")" in
-          *manylinux*) ;;
-          *)
-            echo "error: el wheel no quedó tagged como manylinux: $(basename "$wheel")" >&2
-            exit 1
-            ;;
-          esac
-          "$PY" -m auditwheel show "$wheel"
-
-      - name: Install and smoke-test the wheel
-        run: |
-          set -euo pipefail
-          PY=/opt/python/cp312-cp312/bin/python
-          "$PY" -m venv /tmp/damned-wheel-test
-          /tmp/damned-wheel-test/bin/pip install --quiet --upgrade pip
-          /tmp/damned-wheel-test/bin/pip install --quiet build/repaired/damned-*.whl
-          cd /tmp
-          /tmp/damned-wheel-test/bin/python "$GITHUB_WORKSPACE/scripts/wheel_smoke.py"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: damned-wheel
-          path: build/repaired/*.whl
-          if-no-files-found: error
+    name: Wheels
+    uses: ./.github/workflows/wheel.yml
 
   publish:
     name: Publish to PyPI and GitHub
@@ -104,15 +42,19 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: damned-wheel
+          pattern: wheel-*
           path: dist
+          merge-multiple: true
+
+      - name: List wheels
+        run: ls -l dist
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
 
-      - name: Attach wheel to the GitHub Release
+      - name: Attach wheels to the GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.whl

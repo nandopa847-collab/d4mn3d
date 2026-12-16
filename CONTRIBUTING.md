@@ -12,9 +12,12 @@ Requisitos:
 - Python 3.9+ (probado con 3.12) y `pytest` para las pruebas.
 
 ```bash
-./scripts/build.sh                 # genera dist/libdamned.so y lo copia a python/damned/_lib/
+python scripts/build.py            # .so / .dylib / .dll según el sistema, copiado a python/damned/_lib/
 pip install -e python              # opcional, para usar el paquete instalado
 ```
+
+`./scripts/build.sh` sigue funcionando como envoltorio. El mismo comando vale en
+Linux, macOS y Windows (en Windows, con mingw-w64: cgo no usa MSVC).
 
 ## Pruebas
 
@@ -83,26 +86,28 @@ congela el error. `Session.diagnose()` usa esos baselines empaquetados.
 
 ## Empaquetado y release
 
-El wheel incluye `damned/_lib/libdamned.so`, por eso es de plataforma
-(`py3-none-manylinux_2_28_x86_64`) aunque el código Python sea puro.
+La rueda incluye el motor nativo (`libdamned.so`, `libdamned.dylib` o
+`damned.dll`), por eso es de plataforma (`py3-none-<plataforma>`) aunque el
+código Python sea puro.
 
 ```bash
 ./scripts/check_wheel.sh
 ```
 
-Ese script compila el `.so`, genera el wheel con `python -m build`, comprueba el
-tag `py3-none-*`, lo instala en un venv limpio y ejecuta `scripts/wheel_smoke.py`
-(servidor HTTP local, sin red). Para un wheel realmente *manylinux* hay que
-compilar dentro del contenedor `quay.io/pypa/manylinux_2_28_x86_64`, que es lo
-que hace `.github/workflows/release.yml`: instala Go, construye, empaqueta y
-ejecuta `auditwheel repair` para retaggear.
+Ese script compila el motor, genera la rueda con `python -m build`, comprueba el
+tag `py3-none-*`, la instala en un venv limpio y ejecuta `scripts/wheel_smoke.py`
+(servidor HTTP local, sin red). Valida solo la plataforma actual; las ruedas
+manylinux, macOS y Windows las construye `.github/workflows/wheel.yml` en
+runners nativos, con `auditwheel repair` en Linux.
 
-Para publicar:
+Para publicar, la guía completa está en [`docs/RELEASING.md`](docs/RELEASING.md).
+Resumen:
 
-1. Sube la versión en `python/pyproject.toml` (`project.version`).
+1. Sube la versión en `python/pyproject.toml` y en `python/damned/__init__.py`
+   (`python scripts/check_version.py` lo comprueba).
 2. Crea y sube el tag: `git tag v0.1.0 && git push origin v0.1.0`.
-3. El workflow comprueba que el tag coincide con la versión, construye el wheel,
-   lo prueba y lo publica en PyPI y en la GitHub Release.
+3. `release.yml` comprueba el tag, construye las cinco ruedas, las prueba y las
+   publica en PyPI y en la GitHub Release.
 
 La publicación usa *trusted publishing* (OIDC), sin tokens: en PyPI, configura
 el publisher del proyecto `damned` con repositorio, workflow `release.yml` y

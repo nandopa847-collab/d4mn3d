@@ -1,0 +1,235 @@
+name: Wheel
+
+# Reusable workflow: builds one wheel per supported platform and uploads each
+# as an artifact. It does NOT publish; release.yml calls it and publishes the
+# artifacts after every platform succeeded.
+#
+# Platforms:
+#   Linux   x86_64 (manylinux_2_28) and aarch64 (manylinux_2_28)
+#   macOS   x86_64 and arm64 (minimum 11.0)
+#   Windows x86_64 (mingw-w64 runtime DLLs bundled next to damned.dll)
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  linux:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: manylinux_2_28_x86_64
+            os: ubuntu-latest
+            container: quay.io/pypa/manylinux_2_28_x86_64
+            goarch: amd64
+          # Public arm64 runners: native, so the wheel is not built under QEMU.
+          - name: manylinux_2_28_aarch64
+            os: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64
+            goarch: arm64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # git describe --tags para la versión embebida
+
+      - name: Check version and tag
+        run: |
+          set -euo pipefail
+          PY=/opt/python/cp312-cp312/bin/python
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            "$PY" scripts/check_version.py "${GITHUB_REF_NAME}"
+          else
+            "$PY" scripts/check_version.py
+          fi
+
+      - name: Install Go
+        env:
+          GOARCH_TARGET: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          go_version="$(sed -n 's/^go //p' go.mod)"
+          curl -fsSL "https://go.dev/dl/go${go_version}.linux-${GOARCH_TARGET}.tar.gz" -o /tmp/go.tgz
+          tar -C /opt -xzf /tmp/go.tgz
+          echo "/opt/go/bin" >> "$GITHUB_PATH"
+
+      - name: Build native engine
+        run: |
+          set -euo pipefail
+          export PATH="/opt/go/bin:/opt/python/cp312-cp312/bin:$PATH"
+          ./scripts/build.sh
+
+      - name: Build wheel
+        run: |
+          set -euo pipefail
+          PY=/opt/python/cp312-cp312/bin/python
+          "$PY" -m pip install --quiet --upgrade pip "setuptools>=77" build
+          rm -rf build/wheel build/repaired
+          "$PY" -m build --wheel --no-isolation --outdir build/wheel python
+
+      - name: Audit and retag as manylinux
+        run: |
+          set -euo pipefail
+          PY=/opt/python/cp312-cp312/bin/python
+          # auditwheel needs patchelf even when there is nothing to bundle.
+          "$PY" -m pip install --quiet auditwheel patchelf
+          export PATH="$(dirname "$PY"):$PATH"
+          "$PY" -m auditwheel repair build/wheel/damned-*.whl -w build/repaired
+          wheel="$(ls build/repaired/damned-*.whl)"
+          case "$(basename "$wheel")" in
+          *manylinux*) ;;
+          *)
+            echo "error: el wheel no quedó tagged como manylinux: $(basename "$wheel")" >&2
+            exit 1
+            ;;
+          esac
+          "$PY" -m auditwheel show "$wheel"
+
+      - name: Install and smoke-test the wheel
+        run: |
+          set -euo pipefail
+          PY=/opt/python/cp312-cp312/bin/python
+          "$PY" -m venv /tmp/damned-wheel-test
+          /tmp/damned-wheel-test/bin/pip install --quiet --upgrade pip
+          /tmp/damned-wheel-test/bin/pip install --quiet build/repaired/damned-*.whl
+          cd /tmp
+          /tmp/damned-wheel-test/bin/python "$GITHUB_WORKSPACE/scripts/wheel_smoke.py"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: build/repaired/*.whl
+          if-no-files-found: error
+
+  native:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macosx_x86_64
+            os: macos-13
+            python: "3.12"
+            macos_target: "11.0"
+          - name: macosx_arm64
+            os: macos-14
+            python: "3.12"
+            macos_target: "11.0"
+          - name: win_amd64
+            os: windows-2022
+            python: "3.12"
+            macos_target: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # cgo on Windows needs a gcc (mingw-w64); Go cannot use MSVC for c-shared.
+      # The chocolatey package's install path is versioned, so locate gcc
+      # instead of hardcoding it.
+      - name: Install mingw-w64
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          choco install -y mingw --no-progress
+          gcc_path=""
+          for root in /c/ProgramData /c/mingw64 /c/tools/mingw64 /c/msys64/mingw64; do
+            [ -d "$root" ] || continue
+            gcc_path="$(find "$root" -maxdepth 6 -name gcc.exe -print -quit 2>/dev/null)"
+            [ -n "$gcc_path" ] && break
+          done
+          if [ -z "$gcc_path" ]; then
+            echo "error: mingw-w64 installed but gcc.exe was not found" >&2
+            exit 1
+          fi
+          mingw_bin="$(dirname "$gcc_path")"
+          echo "MINGW_BIN=$mingw_bin" >> "$GITHUB_ENV"
+          echo "$mingw_bin" >> "$GITHUB_PATH"
+          "$gcc_path" --version
+
+      - name: Check version and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            python scripts/check_version.py "${GITHUB_REF_NAME}"
+          else
+            python scripts/check_version.py
+          fi
+
+      - name: Build native engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export CC=gcc
+          fi
+          python scripts/build.py
+
+      # Go's c-shared DLL links against the mingw runtime, which Windows does
+      # not ship: it has to travel inside the wheel, next to damned.dll.
+      - name: Bundle mingw runtime (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dll in libgcc_s_seh-1.dll libwinpthread-1.dll; do
+            if [ -f "$MINGW_BIN/$dll" ]; then
+              cp "$MINGW_BIN/$dll" "python/damned/_lib/$dll"
+            else
+              echo "warning: $dll not found in $MINGW_BIN" >&2
+            fi
+          done
+          ls -l python/damned/_lib
+
+      - name: Build wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet --upgrade pip "setuptools>=77" build
+          rm -rf build/wheel
+          python -m build --wheel --no-isolation --outdir build/wheel python
+          ls -l build/wheel
+
+      - name: Install and smoke-test the wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m venv "$RUNNER_TEMP/venv"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            PY="$RUNNER_TEMP/venv/Scripts/python.exe"
+          else
+            PY="$RUNNER_TEMP/venv/bin/python"
+          fi
+          "$PY" -m pip install --quiet --upgrade pip
+          "$PY" -m pip install --quiet build/wheel/damned-*.whl
+          # From outside the repo so the checkout cannot shadow the wheel.
+          cd "$RUNNER_TEMP"
+          "$PY" "$GITHUB_WORKSPACE/scripts/wheel_smoke.py"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ matrix.name }}
+          path: build/wheel/damned-*.whl
+          if-no-files-found: error
