@@ -101,10 +101,18 @@ class Adapter:
         raise NotImplementedError
 
 
+def _native_library_name() -> str:
+    if sys.platform == "darwin":
+        return "libdamned.dylib"
+    if os.name == "nt":
+        return "damned.dll"
+    return "libdamned.so"
+
+
 def _damned_lib_default() -> None:
-    """Usa el .so del repo si el usuario no exportó DAMNED_LIB."""
+    """Usa la librería del repo si el usuario no exportó DAMNED_LIB."""
     if not os.environ.get("DAMNED_LIB"):
-        lib = REPO_ROOT / "dist" / "libdamned.so"
+        lib = REPO_ROOT / "dist" / _native_library_name()
         if lib.exists():
             os.environ["DAMNED_LIB"] = str(lib)
 

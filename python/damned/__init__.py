@@ -9,7 +9,8 @@ Example::
         print(r.status_code, r.http_version, r.conn_info)
         print(r.json())
 
-The native engine (``libdamned.so``) is loaded lazily on the first session.
+The native engine (``libdamned.so`` on Linux, ``libdamned.dylib`` on macOS,
+``damned.dll`` on Windows) is loaded lazily on the first session.
 """
 
 from __future__ import annotations

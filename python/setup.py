@@ -24,7 +24,9 @@ except ImportError:  # pragma: no cover - old setuptools with the wheel package
 
 
 HERE = Path(__file__).resolve().parent
-LIBRARY = HERE / "damned" / "_lib" / "libdamned.so"
+LIBDIR = HERE / "damned" / "_lib"
+# One shared library per platform; Go names it after the target's convention.
+LIBRARY_NAMES = ("libdamned.so", "libdamned.dylib", "damned.dll")
 
 
 class BinaryDistribution(Distribution):
@@ -53,11 +55,14 @@ class bdist_wheel(_bdist_wheel):
 
 def main() -> None:
     command = sys.argv[1] if len(sys.argv) > 1 else ""
-    if command in {"bdist_wheel", "build", "install"} and not LIBRARY.is_file():
+    if command in {"bdist_wheel", "build", "install"} and not any(
+        (LIBDIR / name).is_file() for name in LIBRARY_NAMES
+    ):
         raise SystemExit(
-            f"missing {LIBRARY}\n"
+            f"missing native engine in {LIBDIR} "
+            f"(expected one of: {', '.join(LIBRARY_NAMES)})\n"
             "Compila el motor nativo antes de empaquetar:\n"
-            "    ./scripts/build.sh\n"
+            "    python scripts/build.py\n"
             "(desde la raíz del repositorio)"
         )
 

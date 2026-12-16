@@ -6,8 +6,9 @@
 # Uso: ./scripts/check_wheel.sh
 #   PYTHON=python3.12 ./scripts/check_wheel.sh
 #
-# No genera el wheel manylinux definitivo: eso necesita el contenedor
-# quay.io/pypa/manylinux_2_28_x86_64 (lo hace .github/workflows/release.yml).
+# Esto valida la plataforma actual. Las ruedas manylinux, macOS y Windows las
+# construye .github/workflows/wheel.yml en runners nativos (lo llama CI a mano
+# y release.yml en cada tag).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

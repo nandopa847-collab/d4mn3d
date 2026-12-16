@@ -59,27 +59,39 @@ Go visible.
 
 ## Instalación
 
-Wheel manylinux (x86_64, glibc ≥ 2.28) publicado en PyPI:
-
 ```bash
 pip install damned
 ```
 
-El wheel ya incluye `libdamned.so`; no hace falta Go ni compilador. Para otras
-plataformas, o para desarrollar, compila desde el repositorio: necesitas Go
-1.27+ con cgo y un compilador C (gcc/clang). El paquete Python no tiene
-dependencias fuera de la stdlib.
+Ruedas publicadas en PyPI, todas `py3-none-<plataforma>` (sirven para Python
+3.9+):
+
+| plataforma | tag |
+|---|---|
+| Linux x86_64 y aarch64 | `manylinux_2_28_*` |
+| macOS Intel y Apple Silicon | `macosx_11_0_*` |
+| Windows x64 | `win_amd64` |
+
+La rueda ya incluye el motor nativo (`libdamned.so` / `libdamned.dylib` /
+`damned.dll`); no hace falta Go ni compilador. Para desarrollar, o para una
+plataforma sin rueda, compila desde el repositorio: necesitas Go 1.27+ con cgo
+y un compilador C (gcc/clang; en Windows, mingw-w64). El paquete Python no
+tiene dependencias fuera de la stdlib.
 
 ```bash
 git clone <url-del-repo> d4mn3d && cd d4mn3d
-./scripts/build.sh          # compila dist/libdamned.so y lo copia a python/damned/_lib/
+python scripts/build.py     # compila y copia el motor a python/damned/_lib/
 pip install ./python        # o: pip install -e python
 ```
 
-El `.so` se compila una vez y viaja dentro del paquete. `./scripts/check_wheel.sh`
-construye el wheel, lo instala en un venv limpio y ejecuta una petición local de
-humo; el workflow de release hace lo mismo dentro de manylinux y lo publica. En
-`tests/README.md` están los comandos para correr las pruebas.
+`scripts/build.py` elige el sufijo según el sistema (`.so`, `.dylib`, `.dll`), así
+que el mismo comando vale en las tres plataformas; `./scripts/build.sh` sigue
+existiendo como envoltorio. El motor se compila una vez y viaja dentro del
+paquete. `./scripts/check_wheel.sh` construye la rueda, la instala en un venv
+limpio y ejecuta una petición local de humo; los workflows de CI y release hacen
+lo mismo en cada plataforma. Los pasos para publicar (trusted publishing,
+versión, tag) están en [`docs/RELEASING.md`](docs/RELEASING.md), y los comandos
+de pruebas en `tests/README.md`.
 
 ## Perfiles
 
@@ -249,12 +261,15 @@ nota; el resto de capas (JA4, TLS, HTTP/2, cabeceras) sí se exige. También hay
 - [x] Rotación round-robin de proxies (lista por sesión o por petición)
 - [x] `Session.diagnose()` con baselines empaquetados y reglas por navegador
 - [x] Persistencia de cookies (`cookies.txt`, estilo curl) y `verify=<ruta CA>`
-- [x] Pruebas: `go test ./core/`, 143 tests Python con `.so` falso, 43 tests
+- [x] Pruebas: `go test ./...`, 145 tests Python con `.so` falso, 44 tests
   locales de integración sin red y tests de red (fingerprints + HTTP/3)
 - [x] HTTP/3 (QUIC) con fingerprint de transporte por perfil — fase F2
 - [x] HTTP/3 sobre proxies `http://`/`https://` con MASQUE CONNECT-UDP (con
   fallback H2/H1 por el mismo proxy, sin UDP directo)
-- [ ] Empaquetado en wheels manylinux y publicación en PyPI — fase F3
+- [x] Ruedas para Linux (x86_64/aarch64), macOS (Intel/arm64) y Windows x64,
+  con publicación por trusted publishing desde un tag `v*` — fase F3
+- [ ] Primera publicación en PyPI (`git tag v0.1.0`): requiere el *pending
+  publisher* descrito en `docs/RELEASING.md`
 
 ## Licencia y contribución
 

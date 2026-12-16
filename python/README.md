@@ -9,26 +9,28 @@ motor vive en `libdamned.so`.
 
 ## Instalación
 
-Wheel manylinux (x86_64, glibc ≥ 2.28) publicado en PyPI:
+Ruedas publicadas en PyPI para Linux (x86_64 y aarch64, manylinux_2_28),
+macOS (Intel y Apple Silicon) y Windows x64. Todas son `py3-none-<plataforma>`,
+así que sirven para Python 3.9+:
 
 ```bash
 pip install damned
 ```
 
-El wheel incluye `libdamned.so`; no necesitas Go. Para otras plataformas, o
-para desarrollo, compila desde la raíz del repo:
+La rueda incluye el motor nativo; no necesitas Go. Para desarrollo o para una
+plataforma sin rueda, compila desde la raíz del repo:
 
 ```bash
-./scripts/build.sh          # genera dist/libdamned.so
+python scripts/build.py     # .so / .dylib / .dll según el sistema
 pip install -e python       # o: pip install python/
 ```
 
 Orígenes que busca el paquete, en orden:
 
 1. `$DAMNED_LIB` (archivo o directorio).
-2. `<repo>/dist/libdamned.so`.
-3. `python/damned/_lib/libdamned.so` (lo que va dentro del wheel).
-4. Cada directorio de `$LD_LIBRARY_PATH`.
+2. `<repo>/dist/libdamned.so` (o `.dylib` / `damned.dll`).
+3. `python/damned/_lib/` (lo que va dentro de la rueda).
+4. Cada directorio de `$LD_LIBRARY_PATH`, `$DYLD_LIBRARY_PATH` o `$PATH`.
 
 Si no la encuentra, el error explica cómo compilarla. `./scripts/check_wheel.sh`
 empaqueta el wheel, lo instala en un venv limpio y verifica que la biblioteca

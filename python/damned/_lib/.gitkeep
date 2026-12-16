@@ -1,1 +1,2 @@
-# Drop libdamned.so here to ship it as package data.
+# Drop the platform library here to ship it as package data
+# (libdamned.so, libdamned.dylib or damned.dll).

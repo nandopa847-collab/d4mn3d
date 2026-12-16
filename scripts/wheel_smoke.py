@@ -2,7 +2,8 @@
 """Smoke test for an *installed* damned wheel.
 
 Starts a local HTTP server (no network) and checks that the packaged
-``libdamned.so`` loads and that a request goes through both the Session and the
+native engine (``libdamned.so``/``libdamned.dylib``/``damned.dll``) loads and
+that a request goes through both the Session and the
 ``damned.requests`` facade.  Used by ``scripts/check_wheel.sh`` and by the
 release workflow after ``pip install`` of the built wheel.
 """

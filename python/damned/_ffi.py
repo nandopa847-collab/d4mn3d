@@ -14,6 +14,7 @@ import ctypes
 import json as _json
 import os
 import struct
+import sys
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -22,7 +23,21 @@ from .exceptions import DamnedError, error_from_payload, parse_error
 
 __all__ = ["load_library", "get_lib", "LibError", "_Lib", "library_path"]
 
-_LIB_BASENAME = "libdamned.so"
+def _library_basename() -> str:
+    """Nombre del artefacto nativo en la plataforma actual.
+
+    El puente se compila como c-shared, así que Go produce un .so en Linux, un
+    .dylib en macOS y un .dll en Windows.
+    """
+
+    if sys.platform == "darwin":
+        return "libdamned.dylib"
+    if os.name == "nt":
+        return "damned.dll"
+    return "libdamned.so"
+
+
+_LIB_BASENAME = _library_basename()
 _LIB_ENV = "DAMNED_LIB"
 
 _lib_singleton: Optional["_Lib"] = None
@@ -121,9 +136,11 @@ def _candidate_paths() -> List[Path]:
     candidates.append(_repo_root() / "dist" / _LIB_BASENAME)
     candidates.append(Path(__file__).resolve().parent / "_lib" / _LIB_BASENAME)
 
-    for directory in os.environ.get("LD_LIBRARY_PATH", "").split(os.pathsep):
-        if directory:
-            candidates.append(Path(directory) / _LIB_BASENAME)
+    # The dynamic loader's own search paths, whichever name the platform uses.
+    for variable in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PATH"):
+        for directory in os.environ.get(variable, "").split(os.pathsep):
+            if directory:
+                candidates.append(Path(directory) / _LIB_BASENAME)
 
     unique: List[Path] = []
     seen = set()
@@ -142,7 +159,7 @@ def _candidate_paths() -> List[Path]:
 def _load_error_message(tried: Sequence[str], errors: Sequence[str]) -> str:
     root = _repo_root()
     lines = [
-        "Could not load the damned native library (libdamned.so).",
+        f"Could not load the damned native library ({_LIB_BASENAME}).",
         "Searched:",
     ]
     for path in tried:
@@ -154,13 +171,13 @@ def _load_error_message(tried: Sequence[str], errors: Sequence[str]) -> str:
     lines += [
         "",
         "Build it with:",
-        f"  cd {root} && ./scripts/build.sh",
+        f"  cd {root} && python scripts/build.py",
         "",
         "or manually:",
-        f"  cd {root} && go build -buildmode=c-shared -o dist/libdamned.so ./bridge",
+        f"  cd {root} && go build -buildmode=c-shared -o dist/{_LIB_BASENAME} ./bridge",
         "",
         "If the library lives elsewhere, point DAMNED_LIB at it:",
-        "  export DAMNED_LIB=/absolute/path/to/libdamned.so",
+        f"  export DAMNED_LIB=/absolute/path/to/{_LIB_BASENAME}",
     ]
     return "\n".join(lines)
 
@@ -194,9 +211,9 @@ def _configure(lib: ctypes.CDLL) -> None:
     missing = [name for name in required if not hasattr(lib, name)]
     if missing:
         raise LibError(
-            "libdamned.so is missing required symbols: "
+            f"{_LIB_BASENAME} is missing required symbols: "
             + ", ".join(missing)
-            + ". Rebuild the bridge with ./scripts/build.sh."
+            + ". Rebuild the bridge with python scripts/build.py."
         )
 
     void_p = ctypes.c_void_p
@@ -235,10 +252,14 @@ def _configure(lib: ctypes.CDLL) -> None:
 
 
 def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.CDLL:
-    """Load and configure ``libdamned.so``.
+    """Load and configure the native engine.
 
     Search order: explicit *path*, ``$DAMNED_LIB``, ``<repo>/dist``,
-    ``damned/_lib``, then every directory in ``$LD_LIBRARY_PATH``.
+    ``damned/_lib``, then every directory in the platform's loader path
+    (``$LD_LIBRARY_PATH``/``$DYLD_LIBRARY_PATH``/``$PATH``).
+
+    The file is ``libdamned.so`` on Linux, ``libdamned.dylib`` on macOS and
+    ``damned.dll`` on Windows.
     """
 
     global _lib_path
@@ -255,9 +276,18 @@ def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.
         if not candidate.is_file():
             continue
         try:
-            # RTLD_GLOBAL lets a future second native library share symbols.
+            # Windows resolves a DLL's own dependencies next to it, but only
+            # for directories registered with the process.
+            if os.name == "nt" and hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(str(candidate.parent))
+                except OSError:  # pragma: no cover - directory already gone
+                    pass
+            # RTLD_GLOBAL lets a future second native library share symbols;
+            # Windows has no such flag and ignores the mode.
+            mode = getattr(ctypes, "RTLD_GLOBAL", 0)
             try:
-                lib = ctypes.CDLL(str(candidate), mode=ctypes.RTLD_GLOBAL)
+                lib = ctypes.CDLL(str(candidate), mode=mode)
             except TypeError:  # pragma: no cover - non-POSIX ctypes
                 lib = ctypes.CDLL(str(candidate))
         except OSError as exc:
