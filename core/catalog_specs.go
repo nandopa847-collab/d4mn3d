@@ -222,6 +222,7 @@ func init() {
 				return firefoxClientHelloSpec(major)
 			}),
 			HTTP2: h2,
+			HTTP3: firefoxHTTP3Spec(),
 		}
 	}
 	safariH2 := func() *HTTP2Spec {
@@ -248,6 +249,7 @@ func init() {
 			return safariClientHelloSpec(ticket)
 		})
 		p.HTTP2 = safariH2()
+		p.HTTP3 = safariHTTP3Spec()
 		ownCatalog[p.Name] = p
 	}
 }

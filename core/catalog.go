@@ -15,25 +15,13 @@ import (
 // headers) and is verified against real browser captures with the baselines
 // shipped under python/tlsforge/_data/baselines.
 
-// catalogHTTP3 describes the HTTP/3 fingerprint fields we can reproduce today.
-// The transport still negotiates QUIC TLS with standard Go TLS until
-// quic-go-utls exposes utls.UQUICClient; the settings are recorded here so the
-// catalog is ready for that patch.
-type catalogHTTP3 struct {
-	Settings         []uint64
-	SettingsOrder    []uint64
-	PriorityParam    uint32
-	PseudoOrder      []string
-	SendGreaseFrames bool
-}
-
 type catalogProfile struct {
 	Name        string
 	Family      string
 	Version     string
 	ClientHello tls.ClientHelloID
 	HTTP2       *HTTP2Spec
-	HTTP3       *catalogHTTP3
+	HTTP3       *HTTP3Spec
 	// DefaultHeaders and HeaderOrder override defaultsFor when set.
 	DefaultHeaders [][2]string
 	HeaderOrder    []string
@@ -109,6 +97,7 @@ var ownCatalog = map[string]*catalogProfile{
 			// weight 256, exclusive, depending on stream 0.
 			HeaderPriority: &HTTP2Priority{Exclusive: true, Weight: 255},
 		},
+		HTTP3: chromeHTTP3Spec(),
 	},
 }
 
@@ -137,6 +126,7 @@ func buildOwnedProfile(cp *catalogProfile) (*Profile, error) {
 		ClientHello: cp.ClientHello,
 		ALPN:        []string{"h2", "http/1.1"},
 		HTTP2:       cp.HTTP2,
+		HTTP3:       cp.HTTP3,
 	}
 	if cp.DefaultHeaders != nil {
 		p.DefaultHeaders = cp.DefaultHeaders

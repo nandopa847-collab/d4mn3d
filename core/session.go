@@ -14,6 +14,7 @@ import (
 
 	fhttp "github.com/bogdanfinn/fhttp"
 	fhttp2 "github.com/bogdanfinn/fhttp/http2"
+	"github.com/bogdanfinn/quic-go-utls/http3"
 	utls "github.com/bogdanfinn/utls"
 )
 
@@ -96,9 +97,12 @@ type Session struct {
 
 	connStates sync.Map // host -> utls.ConnectionState (fhttp drops it with DialTLSContext)
 
-	h1     *fhttp.Transport
-	h2     *fhttp2.Transport
-	client *fhttp.Client
+	h1       *fhttp.Transport
+	h2       *fhttp2.Transport
+	h3       *http3.Transport
+	h3Dialer *h3Dialer
+	h3Err    error
+	client   *fhttp.Client
 }
 
 // router picks HTTP/2 when the profile has it, then falls back to HTTP/1.1.
@@ -109,13 +113,52 @@ type router struct {
 
 func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 	s := r.s
-	if r.mode == "1.1" || s.h2 == nil || req.URL.Scheme != "https" {
+	switch r.mode {
+	case "1.1":
+		return s.h1.RoundTrip(req)
+	case "2":
+		if s.h2 == nil || req.URL.Scheme != "https" {
+			return s.h1.RoundTrip(req)
+		}
+		return s.h2.RoundTrip(req)
+	case "3", "3only":
+		if req.URL.Scheme != "https" {
+			if r.mode == "3only" {
+				return nil, &Error{Kind: "invalid_url", Msg: "http3: only https URLs are supported", URL: req.URL.String()}
+			}
+			return s.h1.RoundTrip(req)
+		}
+		resp, err := s.roundTripH3(req)
+		if err == nil {
+			return resp, nil
+		}
+		if r.mode == "3only" || req.Context().Err() != nil {
+			return nil, err
+		}
+		if req.Body != nil && req.GetBody == nil {
+			// The body was consumed by the H3 attempt and cannot be replayed.
+			return nil, err
+		}
+		// HTTP/3 was unavailable or failed before a response (for example a
+		// TCP-only proxy): fall back over the same proxy's TCP path to H2/H1.
+		if s.h2 == nil {
+			return s.h1.RoundTrip(req)
+		}
+		resp, err = s.h2.RoundTrip(req)
+		if err == nil {
+			return resp, nil
+		}
+		if req.GetBody != nil {
+			if rc, gerr := req.GetBody(); gerr == nil {
+				req.Body = rc
+			}
+		}
 		return s.h1.RoundTrip(req)
 	}
-	if r.mode == "2" {
-		return s.h2.RoundTrip(req)
-	}
 
+	if s.h2 == nil || req.URL.Scheme != "https" {
+		return s.h1.RoundTrip(req)
+	}
 	resp, err := s.h2.RoundTrip(req)
 	if err == nil {
 		return resp, nil
@@ -127,6 +170,46 @@ func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 		}
 	}
 	return s.h1.RoundTrip(req)
+}
+
+// roundTripH3 attempts the request over QUIC/HTTP/3.  It works on a shallow
+// copy of req with its own replayable body so a fallback to HTTP/2/1.1 keeps
+// the original request untouched.
+func (s *Session) roundTripH3(req *fhttp.Request) (*fhttp.Response, error) {
+	if s.h3 == nil {
+		if s.h3Err != nil {
+			return nil, s.h3Err
+		}
+		return nil, s.h3StrictError()
+	}
+	hreq := new(fhttp.Request)
+	*hreq = *req
+	if req.Header != nil {
+		hreq.Header = req.Header.Clone()
+	} else {
+		hreq.Header = fhttp.Header{}
+	}
+	if _, ok := hreq.Header["User-Agent"]; !ok {
+		// The H3 request writer omits the header when its first value is
+		// empty; this avoids leaking "quic-go HTTP/3" when the caller asked
+		// for no default headers.
+		hreq.Header["User-Agent"] = []string{""}
+	}
+	if req.Body != nil && req.GetBody != nil {
+		rc, gerr := req.GetBody()
+		if gerr != nil {
+			return nil, gerr
+		}
+		hreq.Body = rc
+	}
+	hresp, err := s.h3.RoundTrip(hreq)
+	if err != nil {
+		return nil, err
+	}
+	if hresp.TLS != nil {
+		s.connStates.Store(strings.ToLower(req.URL.Hostname()), *hresp.TLS)
+	}
+	return hresp, nil
 }
 
 func msOr(v int, def time.Duration) time.Duration {
@@ -193,13 +276,17 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		s.rootCAs = pool
 	}
 
-	switch cfg.HTTPVersion {
-	case "1.1", "http/1.1":
+	switch strings.ToLower(strings.TrimSpace(cfg.HTTPVersion)) {
+	case "1", "1.1", "http/1.1", "http1", "h1":
 		s.mode = "1.1"
-	case "2", "h2":
+	case "2", "2.0", "http/2", "http/2.0", "h2":
 		s.mode = "2"
+	case "3", "3.0", "http/3", "http/3.0", "h3":
+		s.mode = "3"
+	case "3only", "h3only", "http/3only", "http/3-only":
+		s.mode = "3only"
 	}
-	if cfg.DisableHTTP2 || profile.HTTP2 == nil {
+	if s.mode != "3" && s.mode != "3only" && (cfg.DisableHTTP2 || profile.HTTP2 == nil) {
 		s.mode = "1.1"
 	}
 
@@ -253,7 +340,7 @@ func (s *Session) buildTransports() error {
 	}
 
 	if p.HTTP2 == nil || s.mode == "1.1" {
-		return nil
+		return s.buildH3Transport()
 	}
 
 	h2 := &fhttp2.Transport{
@@ -281,7 +368,7 @@ func (s *Session) buildTransports() error {
 		h2.SettingsOrder = append(h2.SettingsOrder, fhttp2.SettingID(st.ID))
 	}
 	s.h2 = h2
-	return nil
+	return s.buildH3Transport()
 }
 
 func lowerAll(in []string) []string {
@@ -309,6 +396,12 @@ func (s *Session) Close() error {
 	}
 	if s.h2 != nil {
 		s.h2.CloseIdleConnections()
+	}
+	if s.h3 != nil {
+		_ = s.h3.Close()
+	}
+	if s.h3Dialer != nil {
+		s.h3Dialer.closeAll()
 	}
 	return nil
 }

@@ -178,13 +178,17 @@ func (s *Session) Do(req Request) (resp *Response, err error) {
 
 func (s *Session) requestMode(v string) string {
 	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "1.1", "http/1.1", "h1":
+	case "1", "1.1", "http/1.1", "http1", "h1":
 		return "1.1"
-	case "2", "h2", "http/2", "http/2.0":
+	case "2", "2.0", "h2", "http/2", "http/2.0":
 		if s.profile.HTTP2 == nil {
 			return "1.1"
 		}
 		return "2"
+	case "3", "3.0", "h3", "http/3", "http/3.0":
+		return "3"
+	case "3only", "h3only", "http/3only", "http/3-only":
+		return "3only"
 	}
 	return s.mode
 }

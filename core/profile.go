@@ -47,6 +47,7 @@ type Profile struct {
 	ClientHello    tls.ClientHelloID
 	ALPN           []string
 	HTTP2          *HTTP2Spec
+	HTTP3          *HTTP3Spec
 	HeaderOrder    []string
 	DefaultHeaders [][2]string
 	// Platform is the OS the profile claims to be ("Linux", "macOS", "iOS", ...).
@@ -243,6 +244,7 @@ func ProfileByName(name string) (*Profile, error) {
 		ClientHello: cp.GetClientHelloId(),
 		ALPN:        []string{"h2", "http/1.1"},
 		HTTP2:       buildHTTP2Spec(cp),
+		HTTP3:       buildLegacyHTTP3(key, cp),
 	}
 	p.DefaultHeaders, p.HeaderOrder = defaultsFor(key, p.Family, p.Version)
 	p.Platform = platformFor(p.Family)
