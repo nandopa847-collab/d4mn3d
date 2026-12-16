@@ -10,3 +10,4 @@ build/
 benchmarks/.bin/
 *.dylib
 *.dll
+site/

@@ -12,6 +12,8 @@ with Session(impersonate="chrome_155") as s:
 
 El motor nativo se compila una vez y viaja en la rueda. La API Python usa solo la stdlib y `ctypes`; no hace falta Go ni compilador.
 
+Documentación: <https://nandopa847-collab.github.io/d4mn3d/>
+
 ## Instalación
 
 ```bash

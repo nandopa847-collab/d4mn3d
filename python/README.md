@@ -12,6 +12,8 @@ with Session(impersonate="chrome_155") as s:
 
 La API sigue la de `requests`. El motor nativo viaja compilado en la rueda; el paquete Python usa solo la stdlib y `ctypes`.
 
+Documentación: <https://nandopa847-collab.github.io/d4mn3d/>
+
 ## Instalación
 
 ```bash
