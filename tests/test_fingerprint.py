@@ -26,15 +26,28 @@ FIXTURE = TESTS_DIR / "fixtures" / "peet_all_example.json"
 
 # Perfiles canónicos de la v1 (ver SPEC.md).
 PROFILES = [
-    "chrome_133",
-    "chrome_131",
     "chrome_120",
+    "chrome_131",
+    "chrome_133",
     "chrome_152",
-    "firefox_148",
+    "chrome_154",
+    "chrome_155",
     "firefox_120",
-    "safari_27_2",
+    "firefox_144",
+    "firefox_147",
+    "firefox_148",
+    "firefox_153",
+    "firefox_154",
+    "firefox_155",
     "safari_16_0",
+    "safari_26_0",
+    "safari_26_0_1",
+    "safari_27_0",
+    "safari_27_2",
     "safari_ios_18_5",
+    "safari_ios_26_0",
+    "safari_ios_27_0",
+    "safari_ipad_15_6",
     "opera_91",
     "brave_146",
     "zalando_android_mobile",
@@ -209,7 +222,7 @@ def test_profile_matches_baseline(profile, tlsforge_module):
 
 
 @pytest.mark.network
-@pytest.mark.parametrize("profile", ["chrome_152", "chrome_120"])
+@pytest.mark.parametrize("profile", ["chrome_155", "chrome_120"])
 def test_chromium_permutes_extensions_like_real_chrome(profile, tlsforge_module):
     """Real Chrome permutes TLS extensions per connection: JA3 varies, JA4 not."""
     try:
@@ -225,7 +238,7 @@ def test_chromium_permutes_extensions_like_real_chrome(profile, tlsforge_module)
 
 
 @pytest.mark.network
-@pytest.mark.parametrize("profile", ["firefox_148", "safari_16_0"])
+@pytest.mark.parametrize("profile", ["firefox_155", "safari_27_0"])
 def test_firefox_and_safari_keep_a_stable_ja3(profile, tlsforge_module):
     try:
         first = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
