@@ -54,6 +54,9 @@ type Request struct {
 	CancelID string `json:"cancel_id"`
 	// ContentLength is set for streaming uploads (0 means unknown length).
 	ContentLength int64 `json:"content_length"`
+	// HTTPVersion on the request is a transport choice; this is the header preset.
+	Mode        string `json:"mode"`
+	ClientHints string `json:"client_hints"`
 	// BodyStream is an upload pipe installed by the bridge (never JSON).
 	BodyStream io.ReadCloser `json:"-"`
 	// OmitHeaders suppresses profile defaults for this request.
@@ -93,11 +96,17 @@ type Session struct {
 	proxyURL       *url.URL
 	rootCAs        *x509.CertPool
 
-	headerOrder []string
-	defaults    [][2]string
-	hasDefaults bool
-	plan        *headerPlan
-	mode        string
+	headerOrder     []string
+	defaults        [][2]string
+	hasDefaults     bool
+	profileDefaults bool
+	customOrder     bool
+	plan            *headerPlan
+	modePlans       sync.Map // header mode -> *headerPlan
+	mode            string
+
+	acceptMu sync.Mutex
+	acceptCH map[string]map[string]bool // origin -> accepted client hint tokens
 
 	connStates sync.Map // host -> utls.ConnectionState (fhttp drops it with DialTLSContext)
 
@@ -236,15 +245,17 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 	}
 
 	s := &Session{
-		profile:        profile,
-		cfg:            cfg,
-		verify:         true,
-		timeout:        msOr(cfg.TimeoutMS, 30*time.Second),
-		connectTimeout: msOr(cfg.ConnectTimeoutMS, 10*time.Second),
-		headerOrder:    profile.HeaderOrder,
-		defaults:       profile.DefaultHeaders,
-		hasDefaults:    true,
-		mode:           "auto",
+		profile:         profile,
+		cfg:             cfg,
+		verify:          true,
+		timeout:         msOr(cfg.TimeoutMS, 30*time.Second),
+		connectTimeout:  msOr(cfg.ConnectTimeoutMS, 10*time.Second),
+		headerOrder:     profile.HeaderOrder,
+		defaults:        profile.DefaultHeaders,
+		hasDefaults:     true,
+		profileDefaults: true,
+		mode:            "auto",
+		acceptCH:        make(map[string]map[string]bool),
 	}
 
 	if cfg.Verify != nil {
@@ -253,14 +264,17 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 	if len(cfg.DefaultHeaders) > 0 {
 		s.defaults = cfg.DefaultHeaders
 		s.hasDefaults = true
+		s.profileDefaults = false
 	}
 	if cfg.DisableDefaultHeaders {
 		s.defaults = nil
 		s.headerOrder = nil
 		s.hasDefaults = false
+		s.profileDefaults = false
 	}
 	if len(cfg.HeaderOrder) > 0 {
 		s.headerOrder = lowerAll(cfg.HeaderOrder)
+		s.customOrder = true
 	}
 	s.plan = buildHeaderPlan(s.profile, s.headerOrder, s.defaults)
 	if cfg.Proxy != "" {

@@ -105,6 +105,20 @@ class EchoHandler(BaseHTTPRequestHandler):
                 self.end_headers()
             return
 
+        # /accept-ch: asks the client for high-entropy Client Hints on this origin.
+        if path == "/accept-ch":
+            self.send_response(200)
+            self.send_header(
+                "Accept-CH",
+                "Sec-CH-UA-Full-Version-List, Sec-CH-UA-Platform-Version, Sec-CH-UA-Model",
+            )
+            payload = b"accept-ch"
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(payload)
+            return
+
         # /set-many: several Set-Cookie headers, including awkward values.
         if path == "/set-many":
             cookies = [

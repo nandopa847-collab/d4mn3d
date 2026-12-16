@@ -89,6 +89,14 @@ func (s *Session) DoContext(parent context.Context, req Request) (resp *Response
 	if method == "" {
 		method = "GET"
 	}
+	headerMode, modeErr := canonicalHeaderMode(req.Mode)
+	if modeErr != nil {
+		return nil, &Error{Kind: "unknown", Msg: modeErr.Error(), URL: rawURL}
+	}
+	hints, disableLowHints, hintErr := s.hintsForRequest(req.ClientHints, parsed)
+	if hintErr != nil {
+		return nil, &Error{Kind: "unknown", Msg: hintErr.Error(), URL: rawURL}
+	}
 
 	var body []byte
 	if req.BodyB64 != "" {
@@ -136,7 +144,7 @@ func (s *Session) DoContext(parent context.Context, req Request) (resp *Response
 		}
 	}
 
-	s.applyHeaders(freq, req.Headers, req.OmitHeaders)
+	s.applyHeadersFor(freq, req.Headers, req.OmitHeaders, headerMode, hints, disableLowHints)
 
 	allow := true
 	if req.AllowRedirects != nil {
@@ -283,7 +291,33 @@ func (p *headerPlan) canonical(name string) string {
 
 // applyHeaders applies the profile's header order, then user headers.
 func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string, omit []string) {
-	plan := s.plan
+	s.applyHeadersFor(freq, headers, omit, "navigate", nil, false)
+}
+
+func (s *Session) planForMode(mode string) *headerPlan {
+	if mode == "" || mode == "navigate" {
+		return s.plan
+	}
+	if !s.profileDefaults || !s.hasDefaults || s.profile == nil {
+		return s.plan
+	}
+	if cached, ok := s.modePlans.Load(mode); ok {
+		return cached.(*headerPlan)
+	}
+	pairs, order := defaultsForMode(s.profile, mode)
+	if s.customOrder {
+		order = s.headerOrder
+	}
+	plan := buildHeaderPlan(s.profile, order, pairs)
+	s.modePlans.Store(mode, plan)
+	return plan
+}
+
+func (s *Session) applyHeadersFor(freq *fhttp.Request, headers [][2]string, omit []string, mode string, hints map[string]string, disableLowHints bool) {
+	plan := s.planForMode(mode)
+	if disableLowHints {
+		omit = append(append([]string(nil), omit...), "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform")
+	}
 	userVals := make(map[string][]string, len(headers))
 	userOrder := make([]string, 0, len(headers))
 	for _, kv := range headers {
@@ -352,6 +386,46 @@ func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string, omit []
 			}
 			hdr[plan.canonical(name)] = plan.defaults[name]
 			order = append(order, name)
+		}
+	}
+
+	if len(hints) > 0 {
+		insertAt := -1
+		for i, name := range order {
+			if name == "sec-ch-ua-platform" {
+				insertAt = i + 1
+				break
+			}
+		}
+		if insertAt < 0 {
+			for i, name := range order {
+				if name == "sec-ch-ua" {
+					insertAt = i + 1
+					break
+				}
+			}
+		}
+		if insertAt < 0 {
+			insertAt = len(order)
+		}
+		for _, token := range chromeHintTokens {
+			name := "sec-ch-ua-" + token
+			value, ok := hints[name]
+			if !ok || drop(name) {
+				continue
+			}
+			canon := canonHeader(name)
+			if plan != nil {
+				canon = plan.canonical(name)
+			}
+			if _, exists := hdr[canon]; exists {
+				continue
+			}
+			hdr[canon] = []string{value}
+			order = append(order, "")
+			copy(order[insertAt+1:], order[insertAt:])
+			order[insertAt] = name
+			insertAt++
 		}
 	}
 

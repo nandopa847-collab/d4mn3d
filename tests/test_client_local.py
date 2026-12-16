@@ -66,8 +66,117 @@ def test_default_headers_follow_the_profile(base_url) -> None:
     assert names.index("x-test") > names.index("accept-language")
 
 
+def test_request_mode_fetch_preset(base_url) -> None:
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        payload = session.get(base_url + "/echo", mode="fetch").json()
+        plain = session.get(base_url + "/echo")
+
+    headers = {name.lower(): value for name, value in payload["headers"]}
+    assert headers["accept"] == "*/*"
+    assert headers["sec-fetch-dest"] == "empty"
+    assert headers["sec-fetch-mode"] == "cors"
+    assert headers["sec-fetch-site"] == "same-origin"
+    assert "sec-fetch-user" not in headers
+    assert "upgrade-insecure-requests" not in headers
+    # The default document preset stays untouched for later requests.
+    assert plain.status_code == 200
+    plain_headers = {name.lower(): value for name, value in plain.json()["headers"]}
+    assert plain_headers["sec-fetch-dest"] == "document"
+    assert plain_headers["sec-fetch-mode"] == "navigate"
+
+
+def test_request_mode_image_and_script(base_url) -> None:
+    with Session(impersonate="firefox", timeout=10) as session:
+        image = session.get(base_url + "/echo", mode="image").json()
+        script = session.get(base_url + "/echo", mode="script").json()
+        xhr = session.get(base_url + "/echo", mode="xhr").json()
+
+    image_headers = {name.lower(): value for name, value in image["headers"]}
+    assert image_headers["sec-fetch-dest"] == "image"
+    assert image_headers["sec-fetch-mode"] == "no-cors"
+    assert image_headers["accept"].startswith("image/avif")
+    script_headers = {name.lower(): value for name, value in script["headers"]}
+    assert script_headers["sec-fetch-dest"] == "script"
+    assert script_headers["accept"] == "*/*"
+    xhr_headers = {name.lower(): value for name, value in xhr["headers"]}
+    assert xhr_headers["sec-fetch-dest"] == "empty"
+    assert xhr_headers["sec-fetch-mode"] == "cors"
+    assert xhr_headers["accept"] == "*/*"
+
+
+def test_request_mode_user_headers_win(base_url) -> None:
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        payload = session.get(
+            base_url + "/echo",
+            mode="fetch",
+            headers={"accept": "application/json", "x-custom": "1"},
+        ).json()
+
+    assert _header_values(payload, "accept") == ["application/json"]
+    assert _header_values(payload, "x-custom") == ["1"]
+    assert _header_values(payload, "sec-fetch-mode") == ["cors"]
+
+
+def test_request_mode_invalid(base_url) -> None:
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        with pytest.raises(DamnedError, match="unknown request mode"):
+            session.get(base_url + "/echo", mode="websocket")
+
+
+def test_client_hints_follow_accept_ch(base_url) -> None:
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        first = session.get(base_url + "/echo").json()
+        assert not any(
+            name.lower().startswith("sec-ch-ua-")
+            and name.lower() not in ("sec-ch-ua-mobile", "sec-ch-ua-platform")
+            for name in _header_names(first)
+        )
+        assert session.get(base_url + "/accept-ch").status_code == 200
+        second = session.get(base_url + "/echo").json()
+
+    headers = {name.lower(): value for name, value in second["headers"]}
+    assert headers["sec-ch-ua-full-version-list"] != ""
+    assert headers["sec-ch-ua-platform-version"] == '"6.8.0"'
+    assert headers["sec-ch-ua-model"] == '""'
+    names = _header_names(second)
+    assert names.index("sec-ch-ua-full-version-list") == names.index("sec-ch-ua-platform") + 1
+
+
+def test_client_hints_explicit_and_none(base_url) -> None:
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        payload = session.get(base_url + "/echo", client_hints="all").json()
+        payload_none = session.get(base_url + "/echo", client_hints="none").json()
+
+    headers = {name.lower(): value for name, value in payload["headers"]}
+    assert headers["sec-ch-ua-arch"] == '"x86"'
+    assert headers["sec-ch-ua-bitness"] == '"64"'
+    assert headers["sec-ch-ua-full-version"] == '"155.0.0.0"'
+    assert headers["sec-ch-ua-wow64"] == '"0"'
+    none_headers = {name.lower(): value for name, value in payload_none["headers"]}
+    assert "sec-ch-ua" not in none_headers
+    assert "sec-ch-ua-mobile" not in none_headers
+    assert "sec-ch-ua-platform" not in none_headers
+
+
+def test_client_hints_user_header_wins(base_url) -> None:
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        payload = session.get(
+            base_url + "/echo",
+            client_hints="arch",
+            headers={"sec-ch-ua-arch": '"arm"'},
+        ).json()
+
+    assert _header_values(payload, "sec-ch-ua-arch") == ['"arm"']
+
+
+def test_client_hints_require_chromium(base_url) -> None:
+    with Session(impersonate="firefox", timeout=10) as session:
+        with pytest.raises(DamnedError, match="Chromium"):
+            session.get(base_url + "/echo", client_hints="arch")
+
+
 def test_redirects_are_followed_with_history(base_url) -> None:
-    with Session(impersonate="chrome_133", timeout=10) as session:
+    with Session(impersonate="chrome_155", timeout=10) as session:
         response = session.get(base_url + "/redirect/3")
 
     assert response.status_code == 200

@@ -745,11 +745,18 @@ class Session:
         max_redirects: Optional[int] = None,
         referer: Optional[str] = None,
         impersonate: Optional[str] = None,
+        mode: Optional[str] = None,
+        client_hints: Optional[str] = None,
         cancel_event: Any = None,
         _cancel_scope: Optional[_CancelScope] = None,
         **kwargs: Any,
     ) -> Response:
-        """Perform a request, following redirects and handling challenges."""
+        """Perform a request, following redirects and handling challenges.
+
+        ``mode`` selects a browser header preset ("navigate", "fetch", "xhr",
+        "image", "script"). ``client_hints`` opts into Chromium high-entropy
+        Sec-CH-UA-* headers ("all", "none" or a comma-separated token list).
+        """
 
         if self._closed or self._handle is None:
             raise DamnedError("session is closed")
@@ -791,6 +798,10 @@ class Session:
         if request_connect_timeout is None:
             request_connect_timeout = self._connect_timeout
         request_http_version = kwargs.pop("http_version", None)
+        if mode is not None:
+            kwargs["mode"] = str(mode)
+        if client_hints is not None:
+            kwargs["client_hints"] = str(client_hints)
         if retries is None:
             retries = self.retries
         retry_count = max(0, int(retries or 0))
