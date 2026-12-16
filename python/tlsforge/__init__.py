@@ -4,7 +4,7 @@ Example::
 
     from tlsforge import Session
 
-    with Session(impersonate="chrome_133") as s:
+    with Session(impersonate="chrome_155") as s:
         r = s.get("https://tls.peet.ws/api/all")
         print(r.status_code, r.http_version, r.conn_info)
         print(r.json())

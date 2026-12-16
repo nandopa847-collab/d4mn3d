@@ -7,7 +7,7 @@ que miran Cloudflare, Akamai, DataDome y PerimeterX para decidir si eres un bot.
 ```python
 from tlsforge import Session
 
-with Session(impersonate="chrome_133") as s:
+with Session(impersonate="chrome_155") as s:
     r = s.get("https://tls.peet.ws/api/all")
     print(r.status_code, r.http_version)
     print(r.json()["tls"]["ja3_hash"])
@@ -29,7 +29,7 @@ te bloquea aunque las cabeceras estén perfectas.
 | HTTP | orden exacto de cabeceras y valores `sec-ch-ua`, `accept`, ... |
 
 Medido contra `tls.peet.ws`, los perfiles salen distinguibles y coherentes con
-los navegadores reales (por ejemplo `chrome_133` da
+los navegadores reales (por ejemplo `chrome_155` da
 `1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p`, el mismo Akamai
 fingerprint que Chrome).
 
@@ -67,17 +67,29 @@ El `.so` se compila una vez y se puede empaquetar junto al paquete. En
 
 ## Perfiles
 
-Los nombres son los de `tls-client v1.18.1` (misma tabla que usa el motor):
+tlsforge mantiene su propio catálogo de huellas en `core/catalog.go`, contrastado
+con capturas reales y baselines empaquetados en `python/tlsforge/_data/baselines/`:
+
+```
+chrome_155
+firefox_144  firefox_147  firefox_148  firefox_153  firefox_154  firefox_155
+safari_26_0  safari_26_0_1  safari_27_0  safari_27_2  safari_ios_27_0
+```
+
+Los nombres históricos de `tls-client v1.18.1` siguen disponibles como tabla de
+compatibilidad vendorizada (`internal/legacyprofiles`, BSD-3, sin dependencia
+del módulo `tls-client`):
 
 ```
 chrome_133  chrome_131  chrome_120  chrome_152  chrome_154
-firefox_148 firefox_147 firefox_135 firefox_120
-safari_27_2 safari_16_0 safari_ios_18_5 safari_ios_26_0 safari_ipad_15_6
-opera_91    brave_146   zalando_android_mobile  nike_ios_mobile
+firefox_120  safari_16_0  safari_ios_18_5  safari_ios_26_0  safari_ipad_15_6
+opera_91     brave_146    zalando_android_mobile  nike_ios_mobile
 ```
 
-Alias: `chrome`, `firefox`, `safari`, `ios`, `ipad`, `opera`, `brave`,
-`android`, `default`, y el estilo curl_cffi (`chrome120`, `safari15_5`).
+`ProfileNames()` devuelve la unión completa. Alias: `chrome` → `chrome_155`,
+`firefox` → `firefox_155`, `safari` → `safari_27_2`, `ios` → `safari_ios_27_0`,
+`default` → `chrome_155`, además de `ipad`, `opera`, `brave`, `android`, y el
+estilo curl_cffi (`chrome155`, `safari27_2`).
 
 ## Compatible con curl_cffi (y un poco más)
 
@@ -89,7 +101,7 @@ print(r.json()["tls"]["ja3_hash"])
 ```
 
 - Nombres de perfil al estilo curl_cffi (`chrome120`, `chrome133`, `safari15_5`)
-  además de los canónicos (`chrome_133`) y las familias (`chrome`).
+  además de los canónicos (`chrome_155`) y las familias (`chrome`).
 - API requests-like completa: `params`, `data`, `json`, `files` (multipart),
   `auth`, `cookies`, `headers`, `timeout` (número o `(connect, read)`),
   `allow_redirects`, `max_redirects`, `stream`, `iter_content`, `iter_lines`.
@@ -129,7 +141,7 @@ def solver(challenge):
     # Debe devolver las cookies del sitio (p.ej. cf_clearance).
     return {"cookies": {"cf_clearance": "...", "__cf_bm": "..."}}
 
-with Session(impersonate="chrome_133", solver=solver) as s:
+with Session(impersonate="chrome_155", solver=solver) as s:
     r = s.get("https://sitio-protegido.com/")
 ```
 
@@ -141,7 +153,7 @@ reto se devuelve tal cual: nunca inventamos una victoria.
 También puedes inyectar cookies a mano (pegadas de tu navegador):
 
 ```python
-s = Session(impersonate="chrome_133")
+s = Session(impersonate="chrome_155")
 s.cookies.set("cf_clearance", "...", domain="sitio.com")
 ```
 
@@ -151,10 +163,10 @@ s.cookies.set("cf_clearance", "...", domain="sitio.com")
 en el cable y lo compara con el baseline empaquetado del perfil:
 
 ```python
-with Session(impersonate="chrome_133") as s:
+with Session(impersonate="chrome_155") as s:
     diag = s.diagnose()
     print(diag.summary)   # {'OK': 9, 'DIFF': 0, 'SKIP': 2, 'MISSING': 0}
-    print(diag.verdict)   # OK: chrome_133 coincide con el baseline...
+    print(diag.verdict)   # OK: chrome_155 coincide con el baseline...
     for row in diag.critical_differences:
         print(row["path"], row["baseline"], row["actual"])
 ```

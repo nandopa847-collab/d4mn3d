@@ -4,12 +4,12 @@
 Ejemplos:
 
     # Generar/regenerar un baseline
-    python scripts/fingerprint_report.py --profile chrome_133 \
-        --out tests/baselines/chrome_133.json
+    python scripts/fingerprint_report.py --profile chrome_155 \
+        --out tests/baselines/chrome_155.json
 
     # Ver si el perfil actual sigue coincidiendo con el baseline guardado
-    python scripts/fingerprint_report.py --profile chrome_133 \
-        --compare tests/baselines/chrome_133.json
+    python scripts/fingerprint_report.py --profile chrome_155 \
+        --compare tests/baselines/chrome_155.json
 
     # Otro endpoint compatible con el formato de peet.ws
     python scripts/fingerprint_report.py --profile firefox_148 \
@@ -45,15 +45,15 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "ejemplo:\n"
-            "  python scripts/fingerprint_report.py --profile chrome_133 \\\n"
+            "  python scripts/fingerprint_report.py --profile chrome_155 \\\n"
             "      --url https://tls.peet.ws/api/all \\\n"
-            "      --out tests/baselines/chrome_133.json\n"
+            "      --out tests/baselines/chrome_155.json\n"
         ),
     )
     parser.add_argument(
         "--profile",
         required=True,
-        help="perfil de impersonación (chrome_133, firefox_148, safari_26_3, ...)",
+        help="perfil de impersonación (chrome_155, firefox_155, safari_27_0, ...)",
     )
     parser.add_argument(
         "--url",

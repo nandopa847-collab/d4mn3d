@@ -44,9 +44,9 @@ export PYTHONPATH="$PWD/python"   # alternativa explícita
 ```bash
 # 1) pide el fingerprint del perfil y lo guarda normalizado
 python scripts/fingerprint_report.py \
-    --profile chrome_133 \
+    --profile chrome_155 \
     --url https://tls.peet.ws/api/all \
-    --out tests/baselines/chrome_133.json
+    --out tests/baselines/chrome_155.json
 ```
 
 La tabla que imprime resume `ja3_hash`, `ja4`, versión TLS, ALPN, número de
@@ -56,9 +56,10 @@ cifrados, `akamai_fingerprint`, `settings`, `window_update`, `priority`,
 Regenerar **todos** los perfiles:
 
 ```bash
-for p in chrome_133 chrome_131 chrome_120 chrome_152 \
-         firefox_148 firefox_147 firefox_120 \
-         safari_27_2 safari_16_0 safari_ios_18_5 \
+for p in chrome_155 chrome_152 chrome_154 chrome_131 chrome_133 chrome_120 \
+         firefox_144 firefox_147 firefox_148 firefox_153 firefox_154 firefox_155 firefox_120 \
+         safari_26_0 safari_26_0_1 safari_27_0 safari_27_2 safari_16_0 \
+         safari_ios_18_5 safari_ios_26_0 safari_ios_27_0 safari_ipad_15_6 \
          opera_91 brave_146 zalando_android_mobile; do
   python scripts/fingerprint_report.py --profile "$p" \
       --out "tests/baselines/$p.json"
@@ -66,16 +67,19 @@ done
 # y copia los cambios a python/tlsforge/_data/baselines/ (los usa Session.diagnose)
 ```
 
-> Un baseline generado con un cliente roto congela el error. Genéralo cuando el
-> perfil ya está validado (idealmente comparando con un navegador real), y
-> revísalo con `git diff` antes de commitear: el JSON es texto legible.
+> Un baseline generado con un cliente roto congela el error. Los perfiles
+> propios (`core/catalog.go`) se contrastan contra capturas reales
+> (`curl_cffi`/navegador vía peet.ws) antes de fijar su baseline; los de Firefox
+> 153/155 mantienen cabeceras de navegación semánticamente reales
+> (`upgrade-insecure-requests`, `sec-fetch-dest: document`) aunque el preset de
+> `curl_cffi` emita las de un fetch. Revisa `git diff`: el JSON es texto legible.
 
 ## Comparar contra un baseline
 
 ```bash
 python scripts/fingerprint_report.py \
-    --profile chrome_133 \
-    --compare tests/baselines/chrome_133.json
+    --profile chrome_155 \
+    --compare tests/baselines/chrome_155.json
 ```
 
 Imprime una tabla `campo | estado | baseline | actual` con `OK`, `DIFF`, `SKIP`
@@ -111,7 +115,7 @@ pytest tests
 pytest tests -m network -v
 
 # Un perfil concreto
-pytest tests -m network -k chrome_133 -v
+pytest tests -m network -k chrome_155 -v
 ```
 
 `test_profile_matches_baseline` exige coincidencia exacta de `ja3_hash`, `ja4`
@@ -143,7 +147,7 @@ contenido:
 
 ```bash
 python scripts/cloudflare_check.py                          # todos los perfiles
-python scripts/cloudflare_check.py --profiles chrome_133 --timeout 10
+python scripts/cloudflare_check.py --profiles chrome_155 --timeout 10
 python scripts/cloudflare_check.py --urls "https://nowsecure.nl/,peet=https://tls.peet.ws/api/tls"
 python scripts/cloudflare_check.py --json /tmp/cf.json
 ```
@@ -192,7 +196,7 @@ Los tests de red se saltan y los scripts salen con código 2 explicando cómo
 instalarlo. Nunca verás un traceback por ese motivo:
 
 ```
-$ python scripts/fingerprint_report.py --profile chrome_133 --out /tmp/x.json
+$ python scripts/fingerprint_report.py --profile chrome_155 --out /tmp/x.json
 error: la peticion fallo (LibError): Could not load the tlsforge native library (libtlsforge.so).
 tlsforge no está listo para usarse (falta el paquete o la libreria nativa).
   1) compila la libreria:  ./scripts/build.sh

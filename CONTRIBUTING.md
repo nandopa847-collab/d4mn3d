@@ -38,18 +38,26 @@ que no mezcles las dos suites en un mismo proceso de pytest.
 
 ## Cómo añadir o actualizar un perfil
 
-Los perfiles vienen de `github.com/bogdanfinn/tls-client` (`profiles.MappedTLSClients`).
-Actualizar la dependencia en `go.mod` suele bastar para estrenar versiones de
-navegador; los defaults de cabeceras viven en `core/profile.go`.
+Los perfiles actuales viven en `core/catalog.go` + `core/catalog_specs.go`
+(ClientHello/HTTP2 propios) y `defaultsFor` en `core/profile.go` (cabeceras).
+Cada perfil nuevo debe contrastarse con una captura real y añadir su baseline.
+`internal/legacyprofiles` es una foto fija de `tls-client v1.18.1` solo para
+nombres históricos; no añadas perfiles ahí ni reimportes el módulo
+`tls-client`.
 
-Si cambia el JSON de `tls.peet.ws` o quieres regenerar baselines:
+Para un perfil nuevo, añade también su nombre a `PROFILES` en
+`tests/test_fingerprint.py` y regenera los baselines (desde captura real o desde
+el cliente ya validado):
 
 ```bash
 PYTHONPATH=python python scripts/fingerprint_report.py \
-    --profile chrome_133 \
-    --out tests/baselines/chrome_133.json
-cp tests/baselines/chrome_133.json python/tlsforge/_data/baselines/chrome_133.json
+    --profile chrome_155 \
+    --out tests/baselines/chrome_155.json
+cp tests/baselines/chrome_155.json python/tlsforge/_data/baselines/chrome_155.json
 ```
+
+Los baselines de `tests/baselines/` y `python/tlsforge/_data/baselines/` deben
+ser idénticos (`diff -rq tests/baselines python/tlsforge/_data/baselines`).
 
 Compara el `git diff` antes de commitear: un baseline generado con un motor roto
 congela el error. `Session.diagnose()` usa esos baselines empaquetados.

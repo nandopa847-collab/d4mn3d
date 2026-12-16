@@ -12,8 +12,8 @@ package core
 
 // ---------- Perfiles ----------
 type Profile struct {
-    Name              string            // "chrome_133"
-    Family, Version   string            // "chrome", "133"
+    Name              string            // "chrome_155"
+    Family, Version   string            // "chrome", "155"
     Platform          string            // "Linux" | "macOS" | "iOS" | ...
     ClientHello       utls.ClientHelloID
     ALPN              []string          // ["h2","http/1.1"]
@@ -38,13 +38,16 @@ type HTTP2Spec struct {
 type HTTP2Setting struct{ ID uint16; Value uint32 }
 type HTTP2Priority struct{ StreamID, StreamDep uint32; Weight uint8; Exclusive bool }
 
-// Perfiles válidos: los de upstream (tls-client v1.18.1). Principales:
+// Perfiles propios (core/catalog.go, tienen precedencia):
+//   chrome_155
+//   firefox_144 firefox_147 firefox_148 firefox_153 firefox_154 firefox_155
+//   safari_26_0 safari_26_0_1 safari_27_0 safari_27_2 safari_ios_27_0
+// Compatibilidad vendorizada (internal/legacyprofiles, tls-client v1.18.1):
 //   chrome_133 chrome_131 chrome_120 chrome_152 chrome_154
-//   firefox_148 firefox_147 firefox_135 firefox_120
-//   safari_27_2 safari_16_0 safari_ios_18_5 safari_ios_26_0 safari_ipad_15_6
-//   opera_91 brave_146 zalando_android_mobile nike_ios_mobile
+//   firefox_120 safari_16_0 safari_ios_18_5 safari_ios_26_0
+//   safari_ipad_15_6 opera_91 brave_146 zalando_android_mobile nike_ios_mobile
 // Alias: chrome firefox safari ios ipad opera brave android default
-// ProfileNames() devuelve la lista completa.
+// ProfileNames() devuelve la unión completa.
 func ProfileByName(name string) (*Profile, error) // acepta alias
 func ProfileNames() []string
 func ResolveAlias(name string) string
@@ -191,7 +194,7 @@ Notas de implementación obligatorias:
 
 ```json
 {
-  "profile": "chrome_133",
+  "profile": "chrome_155",
   "proxy": "",
   "timeout_ms": 30000,
   "connect_timeout_ms": 10000,
@@ -216,7 +219,7 @@ Campos desconocidos se ignoran (forward-compat).
 ```python
 from tlsforge import Session, AsyncSession, Response
 
-s = Session(impersonate="chrome_133", proxy=None, timeout=30, verify=True)
+s = Session(impersonate="chrome_155", proxy=None, timeout=30, verify=True)
 r = s.get("https://tls.peet.ws/api/all")
 r.status_code, r.headers, r.text, r.content, r.url, r.http_version, r.conn_info
 
@@ -239,7 +242,7 @@ Requisitos:
 - Redirecciones: **las sigue Python**, no Go (el puente recibe siempre `allow_redirects=false`). Así `history`/`elapsed` son exactos y cada salto actualiza el jar. Reglas: 303 y 301/302 con POST → GET sin cuerpo; 307/308 conservan método y cuerpo; `https -> http` se rechaza; `max_redirects` (10 por defecto).
 - Reintentos: `retries=` reintenta `connect` en cualquier método y `timeout` solo en métodos idempotentes; `retry_delay` es la espera base, multiplicada por intento.
 - `tlsforge.requests`: fachada estilo curl_cffi (`get/post/...` con `impersonate=`, sesión efímera por llamada) para migrar scripts sin cambios.
-- Alias de perfil: nombre upstream (`chrome_133`), familia (`chrome`), y estilo curl_cffi (`chrome133`, `safari15_5`).
+- Alias de perfil: nombre canónico (`chrome_155`), familia (`chrome`), y estilo curl_cffi (`chrome133`, `safari15_5`).
 - Retos JS: `Session(solver=...)` acepta un callable `solver(challenge) -> solución` o un objeto con `.solve(challenge)`. El módulo `tlsforge.solver` detecta Cloudflare/Akamai/DataDome/PerimeterX/Incapsula/Kasada, entrega un `Challenge` (`url`, `status_code`, `headers`, `body`, `kind`) y normaliza la respuesta a `Solution(cookies, headers)`; se reintenta **una vez**. Sin solver, o con `None`, el reto se devuelve intacto. `stream=True` nunca invoca al solver.
 - Diagnóstico: `Session.diagnose(url=..., profile=None, baseline=None)` y `AsyncSession.diagnose(...)` devuelven un `Diagnosis` (o `diagnose_payload(payload, profile, url, baseline)`) comparando el JSON de peet.ws contra los baselines de `tlsforge/_data/baselines/`. Normaliza GREASE y marca `tls.ja3_hash` como `SKIP`/informativo en perfiles Chromium (orden de extensiones variable); `ja4` y el resto de campos críticos siguen siendo bloqueantes.
 - Cookies en disco: `CookieJar.save/load` y `Session/AsyncSession.save_cookies/load_cookies` usan formato Netscape `cookies.txt` (cabecera `#HttpOnly_` para HttpOnly, expiradas ignoradas). `Session(..., cookies={...})` siembra el jar. `verify` acepta `bool` o ruta PEM (`Session.ca_cert`).

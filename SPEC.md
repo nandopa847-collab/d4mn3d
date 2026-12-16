@@ -11,7 +11,7 @@ API en Python inspirada en `requests` / `curl_cffi`.
 | Núcleo de red | **Go** con `github.com/bogdanfinn/utls` + `github.com/bogdanfinn/fhttp` | Son los forks mantenidos que hoy usan las herramientas que pasan Cloudflare. `utls` da ClientHello (JA3/JA4) por perfil; `fhttp` da fingerprint HTTP/2 (SETTINGS, WINDOW_UPDATE, PRIORITY, orden de pseudo-cabeceras y HPACK). |
 | Puente | **c-shared** (`go build -buildmode=c-shared`) con ABI C plana | Sin C++ ni toolchain raro. Un `.so` por plataforma. |
 | Consumo desde Python | **ctypes** (stdlib) | Cero dependencias de build para el usuario. |
-| API Python | `Session` / `AsyncSession` estilo `requests`, `impersonate="chrome_133"` | Familiar y compatible mentalmente con `curl_cffi`. |
+| API Python | `Session` / `AsyncSession` estilo `requests`, `impersonate="chrome_155"` | Familiar y compatible mentalmente con `curl_cffi`. |
 | Async | hilos (`asyncio.to_thread`) sobre la ABI bloqueante | Simple, correcto, suficiente. |
 | Plataforma | Linux x86_64 primero; macOS/Windows después | Es donde estamos. |
 
@@ -35,21 +35,31 @@ core/                     motor: perfiles, sesión, transporte HTTP/1.1 y HTTP/2
 
 ## Perfiles soportados (v1)
 
-Nombres canónicos: los que existen en upstream (`tls-client v1.18.1`), que son
-la misma tabla que usa `utls`/`fhttp`. Los principales:
+`core/catalog.go` es el catálogo propio y tiene precedencia: define ClientHello,
+HTTP/2 y cabeceras por defecto de navegadores actuales, verificados contra
+capturas reales (JA3/JA4, SETTINGS, WINDOW_UPDATE, pseudo-cabeceras):
+
+```
+chrome_155
+firefox_144  firefox_147  firefox_148  firefox_153  firefox_154  firefox_155
+safari_26_0  safari_26_0_1  safari_27_0  safari_27_2  safari_ios_27_0
+```
+
+Los nombres históricos de `tls-client v1.18.1` se conservan en una tabla de
+compatibilidad vendorizada (`internal/legacyprofiles`, BSD-3 con atribución),
+sin importar el módulo `tls-client`. Principales:
 
 ```
 chrome_133   chrome_131   chrome_120   chrome_152   chrome_154
-firefox_148  firefox_147  firefox_135  firefox_120
-safari_27_2  safari_16_0  safari_ios_18_5  safari_ios_26_0  safari_ipad_15_6
+firefox_120  safari_16_0  safari_ios_18_5  safari_ios_26_0  safari_ipad_15_6
 opera_91     brave_146    zalando_android_mobile  nike_ios_mobile
 ```
 
-(`ProfileNames()` devuelve la lista completa; upstream añade perfiles sin que
-tengamos que tocar código.)
+(`ProfileNames()` devuelve la unión completa.)
 
-Alias aceptados: `chrome` → último chrome, `firefox`, `safari`, `ios`, `ipad`,
-`opera`, `brave`, `android`, `default`.
+Alias aceptados: `chrome` → `chrome_155`, `firefox` → `firefox_155`,
+`safari` → `safari_27_2`, `ios` → `safari_ios_27_0`, `default` → `chrome_155`,
+`ipad`, `opera`, `brave`, `android`, y variantes `chrome155`/`safari27_2`.
 Cada perfil define, **de forma coherente entre sí**:
 1. `utls.ClientHelloID` (ClientHello / JA3 / JA4).
 2. ALPN.
@@ -62,10 +72,12 @@ Cada perfil define, **de forma coherente entre sí**:
 1. **HTTP/2 exacto, no aproximado.** SETTINGS y su orden, WINDOW_UPDATE, PRIORITY,
    orden de pseudo-cabeceras y tabla HPACK por perfil. Es el fallo más común de
    `curl_cffi` (nghttp2 parcheado a medias).
-2. **Perfiles heredados de upstream, no transcritos a mano.** El motor lee
-   `tls-client` (`profiles.MappedTLSClients`, misma versión de `utls`/`fhttp`):
-   SETTINGS, su orden, WINDOW_UPDATE, PRIORITY, pseudo-cabeceras y hasta Chrome 154.
-   Actualizar = subir una dependencia; cero números copiados a ojo.
+2. **Catálogo propio verificado, no una tabla ajena.** `core/catalog.go` define
+   los perfiles actuales (Chrome 155, Firefox 155, Safari 27.x) a partir de
+   capturas reales y los valida con `tests/baselines`; los nombres antiguos de
+   `tls-client` quedan como compatibilidad vendorizada sin dependencia del
+   módulo. Actualizar un navegador = añadir/ajustar su entrada y regenerar su
+   baseline, sin esperar a un fork de terceros.
 3. **Autodiagnóstico por capa.** `Session.diagnose()` pide a un endpoint de eco qué
    ven el servidor (JA3, JA4, SETTINGS, orden de cabeceras, protocolo) y lo compara
    con el baseline del perfil. Dice *en qué capa* te detectan, en vez de adivinar.
@@ -82,7 +94,7 @@ Cada perfil define, **de forma coherente entre sí**:
 ## Fases
 
 - **F1 (hecha):** motor + puente + paquete Python + verificación de fingerprints.
-  Verificado: `Session(impersonate="chrome_133").get("https://tls.peet.ws/api/all")`
+  Verificado: `Session(impersonate="chrome_155").get("https://tls.peet.ws/api/all")`
   devuelve ja3/ja4/http2 coherentes con Chrome real, y los perfiles difieren entre sí.
 - **F1.5 (hecha):** hook `solver=` y errores tipados de extremo a extremo;
   `Session.diagnose()` con baselines empaquetados y reglas por navegador (JA3
@@ -99,6 +111,6 @@ Cada perfil define, **de forma coherente entre sí**:
 ## Riesgos conocidos
 
 - `utls`/`fhttp` cambian de API entre versiones: pinear versiones y aislar en `core/profile.go`.
-- Los perfiles caducan (Chrome se actualiza cada 4 semanas): la tabla debe ser datos, no código disperso.
+- Los perfiles caducan (Chrome se actualiza cada 4 semanas): el catálogo y sus baselines se actualizan por separado; `internal/legacyprofiles` es una foto fija de compatibilidad y no debe recibir perfiles nuevos.
 - Un fingerprint TLS correcto con HTTP/2 incoherente **también** se detecta. Por eso `fhttp` es obligatorio, no opcional.
 - c-shared con cgo no permite `-race` ni `CGO_ENABLED=0`; documentar.

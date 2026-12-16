@@ -29,7 +29,7 @@ Si no la encuentra, el error explica cómo compilarla. También puedes copiarla 
 ```python
 from tlsforge import Session
 
-with Session(impersonate="chrome_133", timeout=30) as s:
+with Session(impersonate="chrome_155", timeout=30) as s:
     r = s.get("https://tls.peet.ws/api/all")
     print(r.status_code)          # 200
     print(r.http_version)         # "HTTP/2.0"
@@ -120,7 +120,7 @@ print(r.json()["tls"]["ja3_hash"])
 
 Cada llamada abre y cierra su propia sesión (como `requests.api`); usa
 `Session` si quieres reutilizar conexiones. Los nombres tipo curl_cffi también
-valen: `chrome120`, `chrome133`, `safari15_5`, `firefox133`, además de
+valen: `chrome155`, `chrome120`, `chrome133`, `safari27_2`, `safari15_5`, `firefox155`, además de
 `chrome`, `firefox`, `safari`, `ios`.
 
 ### Async
@@ -130,7 +130,7 @@ import asyncio
 from tlsforge import AsyncSession
 
 async def main():
-    async with AsyncSession(impersonate="safari_26_3") as s:
+    async with AsyncSession(impersonate="safari_27_0") as s:
         r = await s.get("https://example.com")
         print(r.status_code)
 
@@ -143,7 +143,7 @@ cabeceras y cookies con su `Session` interna.
 ### Autodiagnóstico
 
 ```python
-with Session(impersonate="chrome_133") as s:
+with Session(impersonate="chrome_155") as s:
     diag = s.diagnose()             # consulta https://tls.peet.ws/api/all
     print(diag.summary)             # {"OK": 9, "DIFF": 0, "SKIP": 2, "MISSING": 0}
     print(diag.verdict)
@@ -192,7 +192,7 @@ def solver(challenge):
     print("reto:", challenge.kind, challenge.status_code, challenge.url)
     return {"cookies": {"cf_clearance": "..."}}
 
-with Session(impersonate="chrome_133", solver=solver) as s:
+with Session(impersonate="chrome_155", solver=solver) as s:
     r = s.get("https://sitio-protegido.com/")
 ```
 

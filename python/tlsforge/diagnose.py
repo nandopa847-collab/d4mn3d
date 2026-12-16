@@ -686,7 +686,7 @@ def _apply_profile_rules(rows: List[Dict[str, Any]], profile: str) -> None:
 
 def diagnose_payload(
     payload: dict,
-    profile: str = "chrome_133",
+    profile: str = "chrome_155",
     url: str = DEFAULT_DIAGNOSE_URL,
     baseline: Optional[dict] = None,
 ) -> Diagnosis:

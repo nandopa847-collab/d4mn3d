@@ -377,7 +377,7 @@ class Session:
 
     def __init__(
         self,
-        impersonate: str = "chrome_133",
+        impersonate: str = "chrome_155",
         proxy: Optional[str] = None,
         timeout: Any = 30.0,
         verify: Any = True,
@@ -387,7 +387,7 @@ class Session:
         solver: Any = None,
         **kwargs: Any,
     ) -> None:
-        self.impersonate = impersonate or "chrome_133"
+        self.impersonate = impersonate or "chrome_155"
         self.proxy = proxy
         self.proxies = kwargs.pop("proxies", None)
         self._proxy_lock = threading.Lock()

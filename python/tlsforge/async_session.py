@@ -22,7 +22,7 @@ class AsyncSession:
 
     def __init__(
         self,
-        impersonate: str = "chrome_133",
+        impersonate: str = "chrome_155",
         proxy: Optional[str] = None,
         timeout: Any = 30.0,
         verify: Any = True,
