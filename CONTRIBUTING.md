@@ -80,6 +80,8 @@ congela el error. `Session.diagnose()` usa esos baselines empaquetados.
 ## Commits y PRs
 
 - Un cambio lógico por commit, mensaje en imperativo (`fix: ...`, `feat: ...`).
+  Asunto en minúscula de 72 caracteres como máximo; cuerpo solo si hace falta
+  explicar el porqué, en pocas líneas. `scripts/check_commit.py` lo comprueba.
 - Antes de abrir un PR: `gofmt -l core bridge` vacío, `go vet`, `go test` y las
   dos suites de pytest en verde.
 - Los cambios solo de documentación no necesitan prueba.

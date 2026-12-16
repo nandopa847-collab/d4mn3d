@@ -57,6 +57,23 @@ jobs:
       - name: Local integration tests (real .so, no network)
         run: PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" python -m pytest tests -m "not network" -q
 
+  commits:
+    name: Commit messages
+    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check commit messages
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.after }}
+        run: python scripts/check_commit.py "$BASE_SHA..$HEAD_SHA"
+
   wheel:
     name: Wheel packaging (linux x86_64)
     runs-on: ubuntu-latest
