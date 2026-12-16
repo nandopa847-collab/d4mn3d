@@ -40,8 +40,8 @@ Las cifras de abajo se tomaron en:
 - CPU: Intel Celeron N4120 @ 1.10 GHz (4 núcleos, máquina modesta y **compartida**)
 - Kernel: Linux 7.3.6-arch1-2, glibc 2.44
 - Python 3.12.16, Go 1.27.4
-- `damned` 0.1.0 · `curl_cffi` 0.17.0 · `primp` 2.0.2 · `requests` 2.34.2
-- Perfil: `chrome_155` (la corrida de abajo se tomó con `chrome_152`, retirado del catálogo)
+- `damned` 0.1.1 · `curl_cffi` 0.17.0 · `primp` 2.0.2 · `requests` 2.34.2
+- Perfil: `chrome_155`
 
 > **Aviso de ruido.** Es una CPU de 4 núcleos a 1.1 GHz; con el escritorio ocupado las cifras se mueven ±30% entre corridas. Para comparar versiones, corre los tres clientes en la misma invocación (lo hace `perf.py`) y en una máquina ociosa. Los números absolutos de este documento no son extrapolables a un servidor.
 
@@ -51,35 +51,37 @@ Corrida completa (`--repeat 3`), 2026-12-16, guardada en `benchmarks/results/per
 
 | escenario | damned | curl_cffi | primp | requests |
 |---|---|---|---|---|
-| HTTP/1.1, 15 B, keep-alive | **1508 req/s** (p50 0.54 ms) | 1040 (p50 0.84 ms) | 3080 (p50 0.25 ms) | 668 (p50 1.33 ms) |
-| HTTP/1.1, 15 B, cliente nuevo | 809 req/s (p50 1.17 ms) | **866** (p50 1.04 ms) | 1359 (p50 0.58 ms) | 561 (p50 1.70 ms) |
-| HTTPS, 15 B, keep-alive | **986 req/s** (p50 0.88 ms) | 855 (p50 0.99 ms) | 2367 (p50 0.38 ms) | 459 (p50 1.94 ms) |
-| HTTPS, 15 B, TLS nuevo | 175 req/s (p50 5.44 ms) | 128 (p50 7.33 ms) | **193** (p50 4.18 ms) | 45 (p50 20.26 ms) |
-| HTTP/1.1, 1 MiB | **558 MB/s** (p50 1.75 ms) | 201 (p50 4.65 ms) | 338 (p50 2.79 ms) | 164 (p50 6.20 ms) |
-| HTTP/1.1, 15 B, 8 hebras | 2211 req/s (p50 2.93 ms) | 800 (p50 8.68 ms) | **7570** (p50 0.82 ms) | 447 (p50 13.44 ms) |
+| HTTP/1.1, 15 B, keep-alive | 1931 req/s (p50 0.48 ms) | 1441 (p50 0.68 ms) | **5343 req/s** (p50 0.18 ms) | 845 (p50 1.15 ms) |
+| HTTP/1.1, 15 B, cliente nuevo por petición | 1166 req/s (p50 0.79 ms) | 1224 (p50 0.80 ms) | **2788 req/s** (p50 0.34 ms) | 679 (p50 1.45 ms) |
+| HTTPS, 15 B, keep-alive | 1751 req/s (p50 0.54 ms) | 1112 (p50 0.83 ms) | **3088 req/s** (p50 0.32 ms) | 814 (p50 1.19 ms) |
+| HTTPS, 15 B, cliente y TLS nuevos por petición | 216 req/s (p50 4.37 ms) | 254 (p50 3.85 ms) | **370 req/s** (p50 2.64 ms) | 61 (p50 16.16 ms) |
+| HTTP/1.1, 1 MiB, keep-alive | **749 MB/s** (p50 1.33 ms) | 377 (p50 2.42 ms) | 447 (p50 2.19 ms) | 250 (p50 3.91 ms) |
+| HTTP/1.1, 15 B, 8 hebras | 3616 req/s (p50 1.90 ms) | 1322 (p50 5.49 ms) | **12112 req/s** (p50 0.55 ms) | 803 (p50 5.84 ms) |
 
 Relativo a `damned` (más de 1.00 = más rápido que nosotros):
 
 | escenario | curl_cffi | primp | requests |
 |---|---|---|---|
-| `http_small_keepalive` | x0.69 | x2.04 | x0.44 |
-| `http_small_fresh` | x1.07 | x1.68 | x0.69 |
-| `https_small_keepalive` | x0.87 | x2.40 | x0.47 |
-| `https_small_fresh` | x0.73 | x1.11 | x0.26 |
-| `http_bytes_1m` | x0.36 | x0.61 | x0.29 |
-| `http_concurrent8` | x0.36 | x3.42 | x0.20 |
+| `http_small_keepalive` | x0.75 | x2.77 | x0.44 |
+| `http_small_fresh` | x1.05 | x2.39 | x0.58 |
+| `https_small_keepalive` | x0.63 | x1.76 | x0.46 |
+| `https_small_fresh` | x1.17 | x1.71 | x0.28 |
+| `http_bytes_1m` | x0.50 | x0.60 | x0.33 |
+| `http_concurrent8` | x0.37 | x3.35 | x0.22 |
 
-Arranque en frío (crear cliente + primer GET HTTPS): `damned` 5.9 ms · `curl_cffi` 8.9 ms · `primp` 3.2 ms · `requests` 19.2 ms.
+Arranque en frío (crear cliente + primer GET HTTPS): `damned` 5.5 ms · `curl_cffi` 4.5 ms · `primp` 2.9 ms · `requests` 18.7 ms.
+
+Esta corrida se hizo con la máquina más ociosa que la anterior: los valores absolutos subieron entre 25% y 40% en **todos** los clientes, `damned` incluido. Lo comparable son las relaciones de una misma invocación.
 
 ### Lectura honesta
 
-**Ganamos a `curl_cffi`** en 5 de 6 escenarios (keep-alive HTTP y HTTPS, TLS nuevo, 1 MiB y 8 hebras) y **perdemos** en `http_small_fresh` (x1.07), donde crear cliente y conectar por petición castiga más nuestro arranque. La diferencia grande está en cuerpo grande (x2.8) y concurrencia (x2.8).
+**Ganamos a `curl_cffi`** en 4 de 6 escenarios (keep-alive HTTP y HTTPS, 1 MiB y 8 hebras) y **perdemos** en los dos de cliente nuevo: `http_small_fresh` (x1.05) y `https_small_fresh` (x1.17), donde crear cliente y conectar por petición castiga más nuestro arranque. La diferencia grande está en cuerpo grande (x2.0) y concurrencia (x2.7).
 
-**Ganamos a `primp`** solo en `http_bytes_1m` (x1.65). En peticiones pequeñas `primp` va **2–2.4x por delante**, y en 8 hebras **3.4x**.
+**Ganamos a `primp`** solo en `http_bytes_1m` (x1.67). En peticiones pequeñas `primp` va **1.7–2.8x por delante**, y en 8 hebras **3.35x**.
 
-**Contra `requests`** ganamos en los seis escenarios (x1.4 a x5.0), incluido `http_small_fresh` (x0.69 para `requests`), donde no paga TLS ni impersonación pero sí el coste de su capa Python.
+**Contra `requests`** ganamos en los seis escenarios (x1.7 a x4.5), incluido `http_small_fresh` (x0.58 para `requests`), donde no paga TLS ni impersonación pero sí el coste de su capa Python.
 
-Por qué `primp` gana en peticiones de 15 B (medido, no supuesto):
+Por qué `primp` gana en peticiones de 15 B (desglose medido en la corrida de 0.1.0):
 
 | capa | coste |
 |---|---|
@@ -112,7 +114,7 @@ python benchmarks/fingerprint.py --raw          # guarda la captura cruda de pee
 
 Compara la captura de `peet.ws` contra las baselines empaquetadas usando **la misma lógica que el usuario final** (`damned.diagnose.compare_fingerprints`), sin reglas privadas del benchmark. Campos críticos: `tls.peetprint_hash`, `tls.extensions`, `tls.ciphers`, `http2.*`, orden de headers. `tls.ja3_hash` es informativo: Chromium permuta el orden de extensiones a propósito.
 
-Última corrida (2026-12-15, sujeta a cambios de peet.ws): `damned` 7/8 campos críticos en `chrome_155`, `firefox_155` y `safari_27_2`; `curl_cffi` 7/8 en `firefox_155` y 2/8 en `safari_27_0`; `primp` 6/8 en `chrome_155` (peetprint distinto) y 7/8 en `firefox_153`.
+Última corrida (2026-12-16, sujeta a cambios de peet.ws), guardada en `benchmarks/results/fingerprint.json`: `damned` 7/8 campos críticos en `chrome_155`, `firefox_155` y `safari_27_2`; `curl_cffi` 7/8 en `firefox_155` y 2/8 en `safari_27_0`; `primp` 6/8 en `chrome_155` (peetprint distinto) y 7/8 en `firefox_153`. `primp` 2.0.2 ya no acepta el perfil `safari_26_0`, así que ese caso se omite.
 
 **`nowsecure.nl` ya no discrimina.** Hoy devuelve *challenge* a todos los clientes, incluido `curl_cffi` con su Chrome real. Un benchmark que lo use como prueba de "pasamos Cloudflare" está midiendo el endpoint, no el cliente. `fingerprint.py` lo reporta como contexto, no como veredicto.
 

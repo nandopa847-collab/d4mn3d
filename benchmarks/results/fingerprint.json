@@ -1,0 +1,311 @@
+{
+  "cases": [
+    {
+      "client": "damned",
+      "native": "chrome_155",
+      "profile": "chrome_155",
+      "version": "0.1.1",
+      "rows": {
+        "tls.peetprint_hash": "OK",
+        "tls.ja4": "OK",
+        "tls.ja3_hash": "PERM",
+        "tls.tls_version": "OK",
+        "tls.alpn": "OK",
+        "http2.settings_ids": "OK",
+        "http2.window_update": "OK",
+        "http2.priority": "SKIP",
+        "http2.pseudo_order": "OK",
+        "http2.akamai_fingerprint": "OK",
+        "http2.header_order": "OK"
+      },
+      "critical_ok": 7,
+      "critical_total": 8,
+      "ja3": "db46b3a02a1349eee423fc5f43dfee0c",
+      "ja4": "t13d1517h2_8daaf6152771_cb7bf5808d99",
+      "peetprint": "fc97c1cdfb1409c9a9326c1b726d1dee",
+      "akamai": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "diffs": [
+        {
+          "path": "tls.ja3_hash",
+          "status": "PERM",
+          "detail": "tls.ja3_hash: 60650938b5499c6bb53a96e735f09339 != db46b3a02a1349eee423fc5f43dfee0c"
+        }
+      ],
+      "http_version": "h2"
+    },
+    {
+      "client": "damned",
+      "native": "firefox_155",
+      "profile": "firefox_155",
+      "version": "0.1.1",
+      "rows": {
+        "tls.peetprint_hash": "OK",
+        "tls.ja4": "OK",
+        "tls.ja3_hash": "OK",
+        "tls.tls_version": "OK",
+        "tls.alpn": "OK",
+        "http2.settings_ids": "OK",
+        "http2.window_update": "OK",
+        "http2.priority": "SKIP",
+        "http2.pseudo_order": "OK",
+        "http2.akamai_fingerprint": "OK",
+        "http2.header_order": "OK"
+      },
+      "critical_ok": 7,
+      "critical_total": 8,
+      "ja3": "424f6d9c8b8928c0a0489a4f1a0f3e89",
+      "ja4": "t13d1517h2_8daaf6152771_3cbfd9057e0d",
+      "peetprint": "252fdf300c76f2fc5361d71a55bc85a1",
+      "akamai": "1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s",
+      "diffs": [],
+      "http_version": "h2"
+    },
+    {
+      "client": "damned",
+      "native": "safari_27_2",
+      "profile": "safari_27_2",
+      "version": "0.1.1",
+      "rows": {
+        "tls.peetprint_hash": "OK",
+        "tls.ja4": "OK",
+        "tls.ja3_hash": "OK",
+        "tls.tls_version": "OK",
+        "tls.alpn": "OK",
+        "http2.settings_ids": "OK",
+        "http2.window_update": "OK",
+        "http2.priority": "SKIP",
+        "http2.pseudo_order": "OK",
+        "http2.akamai_fingerprint": "OK",
+        "http2.header_order": "DIFF"
+      },
+      "critical_ok": 7,
+      "critical_total": 8,
+      "ja3": "ecdf4f49dd59effc439639da29186671",
+      "ja4": "t13d2013h2_a09f3c656075_7f0f34a4126d",
+      "peetprint": "62b834de729e78a9f0ebd1dd099314a7",
+      "akamai": "2:0;3:100;4:2097152;9:1|10420225|0|m,s,a,p",
+      "diffs": [
+        {
+          "path": "http2.header_order",
+          "status": "DIFF",
+          "detail": "http2.header_order[0]: accept != sec-fetch-dest"
+        }
+      ],
+      "http_version": "h2"
+    },
+    {
+      "client": "curl_cffi",
+      "native": "firefox155",
+      "profile": "firefox_155",
+      "version": "0.17.0",
+      "rows": {
+        "tls.peetprint_hash": "OK",
+        "tls.ja4": "OK",
+        "tls.ja3_hash": "OK",
+        "tls.tls_version": "OK",
+        "tls.alpn": "OK",
+        "http2.settings_ids": "OK",
+        "http2.window_update": "OK",
+        "http2.priority": "SKIP",
+        "http2.pseudo_order": "OK",
+        "http2.akamai_fingerprint": "OK",
+        "http2.header_order": "DIFF"
+      },
+      "critical_ok": 7,
+      "critical_total": 8,
+      "ja3": "424f6d9c8b8928c0a0489a4f1a0f3e89",
+      "ja4": "t13d1517h2_8daaf6152771_3cbfd9057e0d",
+      "peetprint": "252fdf300c76f2fc5361d71a55bc85a1",
+      "akamai": "1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s",
+      "diffs": [
+        {
+          "path": "http2.header_order",
+          "status": "DIFF",
+          "detail": "http2.header_order[4]: upgrade-insecure-requests != sec-fetch-dest"
+        }
+      ],
+      "http_version": "h2"
+    },
+    {
+      "client": "curl_cffi",
+      "native": "chrome152",
+      "profile": "safari_27_0",
+      "version": "0.17.0",
+      "rows": {
+        "tls.peetprint_hash": "DIFF",
+        "tls.ja4": "DIFF",
+        "tls.ja3_hash": "DIFF",
+        "tls.tls_version": "OK",
+        "tls.alpn": "OK",
+        "http2.settings_ids": "DIFF",
+        "http2.window_update": "DIFF",
+        "http2.priority": "SKIP",
+        "http2.pseudo_order": "DIFF",
+        "http2.akamai_fingerprint": "DIFF",
+        "http2.header_order": "DIFF"
+      },
+      "critical_ok": 2,
+      "critical_total": 8,
+      "ja3": "be4c2c3568f27f48e5df88f268b4def9",
+      "ja4": "t13d1517h2_8daaf6152771_cb7bf5808d99",
+      "peetprint": "1528e8ef528e7c8ec68fa406f9817b38",
+      "akamai": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "diffs": [
+        {
+          "path": "tls.peetprint_hash",
+          "status": "DIFF",
+          "detail": "tls.peetprint_hash: 62b834de729e78a9f0ebd1dd099314a7 != 1528e8ef528e7c8ec68fa406f9817b38"
+        },
+        {
+          "path": "tls.ja4",
+          "status": "DIFF",
+          "detail": "tls.ja4: t13d2013h2_a09f3c656075_7f0f34a4126d != t13d1517h2_8daaf6152771_cb7bf5808d99"
+        },
+        {
+          "path": "tls.ja3_hash",
+          "status": "DIFF",
+          "detail": "tls.ja3_hash: ecdf4f49dd59effc439639da29186671 != be4c2c3568f27f48e5df88f268b4def9"
+        },
+        {
+          "path": "http2.settings_ids",
+          "status": "DIFF",
+          "detail": "http2.settings_ids[0]: [2,0] != [1,65536]"
+        },
+        {
+          "path": "http2.window_update",
+          "status": "DIFF",
+          "detail": "http2.window_update: 10420225 != 15663105"
+        },
+        {
+          "path": "http2.pseudo_order",
+          "status": "DIFF",
+          "detail": "http2.pseudo_order[1]: :scheme != :authority"
+        },
+        {
+          "path": "http2.akamai_fingerprint",
+          "status": "DIFF",
+          "detail": "http2.akamai_fingerprint: 2:0;3:100;4:2097152;9:1|10420225|0|m,s,a,p != 1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"
+        },
+        {
+          "path": "http2.header_order",
+          "status": "DIFF",
+          "detail": "http2.header_order[0]: sec-fetch-dest != sec-ch-ua"
+        }
+      ],
+      "http_version": "h2"
+    },
+    {
+      "client": "primp",
+      "native": "chrome_155",
+      "profile": "chrome_155",
+      "version": "2.0.2",
+      "rows": {
+        "tls.peetprint_hash": "DIFF",
+        "tls.ja4": "OK",
+        "tls.ja3_hash": "PERM",
+        "tls.tls_version": "OK",
+        "tls.alpn": "OK",
+        "http2.settings_ids": "OK",
+        "http2.window_update": "OK",
+        "http2.priority": "SKIP",
+        "http2.pseudo_order": "OK",
+        "http2.akamai_fingerprint": "OK",
+        "http2.header_order": "DIFF"
+      },
+      "critical_ok": 6,
+      "critical_total": 8,
+      "ja3": "0b93a4d82562ecb1cea737fd422f03c5",
+      "ja4": "t13d1517h2_8daaf6152771_cb7bf5808d99",
+      "peetprint": "1528e8ef528e7c8ec68fa406f9817b38",
+      "akamai": "1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p",
+      "diffs": [
+        {
+          "path": "tls.peetprint_hash",
+          "status": "DIFF",
+          "detail": "tls.peetprint_hash: fc97c1cdfb1409c9a9326c1b726d1dee != 1528e8ef528e7c8ec68fa406f9817b38"
+        },
+        {
+          "path": "tls.ja3_hash",
+          "status": "PERM",
+          "detail": "tls.ja3_hash: 60650938b5499c6bb53a96e735f09339 != 0b93a4d82562ecb1cea737fd422f03c5"
+        },
+        {
+          "path": "http2.header_order",
+          "status": "DIFF",
+          "detail": "http2.header_order[0]: sec-ch-ua != upgrade-insecure-requests"
+        }
+      ],
+      "http_version": "h2"
+    },
+    {
+      "client": "primp",
+      "native": "firefox_153",
+      "profile": "firefox_153",
+      "version": "2.0.2",
+      "rows": {
+        "tls.peetprint_hash": "OK",
+        "tls.ja4": "OK",
+        "tls.ja3_hash": "OK",
+        "tls.tls_version": "OK",
+        "tls.alpn": "OK",
+        "http2.settings_ids": "OK",
+        "http2.window_update": "OK",
+        "http2.priority": "SKIP",
+        "http2.pseudo_order": "OK",
+        "http2.akamai_fingerprint": "OK",
+        "http2.header_order": "DIFF"
+      },
+      "critical_ok": 7,
+      "critical_total": 8,
+      "ja3": "6447ab086255d194909d4013b1a89e87",
+      "ja4": "t13d1617h2_86a278354501_3cbfd9057e0d",
+      "peetprint": "fd4547eeb41f073156b7bc8125a79a3c",
+      "akamai": "1:65536;2:0;4:131072;5:16384|12517377|0|m,p,a,s",
+      "diffs": [
+        {
+          "path": "http2.header_order",
+          "status": "DIFF",
+          "detail": "http2.header_order[4]: upgrade-insecure-requests != dnt"
+        }
+      ],
+      "http_version": "h2"
+    }
+  ],
+  "cloudflare": {
+    "damned/chrome_155": {
+      "status": 200,
+      "verdict": "CHALLENGE",
+      "ms": 1332.0
+    },
+    "damned/firefox_155": {
+      "status": 200,
+      "verdict": "CHALLENGE",
+      "ms": 1143.0
+    },
+    "damned/safari_27_2": {
+      "status": 200,
+      "verdict": "CHALLENGE",
+      "ms": 1483.0
+    },
+    "curl_cffi/firefox_155": {
+      "status": 200,
+      "verdict": "CHALLENGE",
+      "ms": 1091.0
+    },
+    "curl_cffi/safari_27_0": {
+      "status": 200,
+      "verdict": "CHALLENGE",
+      "ms": 828.0
+    },
+    "primp/chrome_155": {
+      "status": 200,
+      "verdict": "CHALLENGE",
+      "ms": 1181.0
+    },
+    "primp/firefox_153": {
+      "status": 200,
+      "verdict": "CHALLENGE",
+      "ms": 1135.0
+    }
+  }
+}
