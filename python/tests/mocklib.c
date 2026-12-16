@@ -525,6 +525,299 @@ void damned_upload_release(void *handle) {
     free(upload);
 }
 
+/* ---- websocket mock ---------------------------------------------------- */
+
+typedef struct {
+    int opcode;
+    unsigned char *data;
+    size_t len;
+} MockFrame;
+
+typedef struct {
+    char *url;
+    char *error;
+    char *protocol;
+    MockFrame *frames;
+    size_t frame_count;
+    size_t frame_cap;
+    int closed;
+    int timeout_mode;
+} MockWS;
+
+static void mock_ws_push(MockWS *ws, int opcode, const unsigned char *data, size_t len) {
+    if (!ws) {
+        return;
+    }
+    if (ws->frame_count == ws->frame_cap) {
+        size_t cap = ws->frame_cap ? ws->frame_cap * 2 : 8;
+        MockFrame *grown = (MockFrame *)realloc(ws->frames, cap * sizeof(MockFrame));
+        if (!grown) {
+            return;
+        }
+        ws->frames = grown;
+        ws->frame_cap = cap;
+    }
+    MockFrame *frame = &ws->frames[ws->frame_count];
+    frame->opcode = opcode;
+    frame->data = (unsigned char *)malloc(len ? len : 1);
+    if (!frame->data) {
+        return;
+    }
+    if (len && data) {
+        memcpy(frame->data, data, len);
+    }
+    frame->len = len;
+    ws->frame_count++;
+}
+
+static void mock_ws_raise(MockWS *ws, const char *kind, const char *msg) {
+    char *payload = mock_error_json(kind, msg, ws && ws->url ? ws->url : "");
+    if (!payload) {
+        return;
+    }
+    if (ws) {
+        free(ws->error);
+        ws->error = mock_strdup(payload);
+    }
+    free(g_last_error);
+    g_last_error = payload;
+}
+
+static char *json_get_header_value(const char *json, const char *name) {
+    if (!json || !name) {
+        return mock_strdup("");
+    }
+    char pattern[160];
+    snprintf(pattern, sizeof(pattern), "\"%s\",\"", name);
+    const char *cursor = strstr(json, pattern);
+    if (!cursor) {
+        return mock_strdup("");
+    }
+    cursor += strlen(pattern);
+    const char *end = strchr(cursor, '"');
+    if (!end) {
+        return mock_strdup("");
+    }
+    size_t len = (size_t)(end - cursor);
+    char *out = (char *)malloc(len + 1);
+    if (!out) {
+        return NULL;
+    }
+    memcpy(out, cursor, len);
+    out[len] = '\0';
+    return out;
+}
+
+static void mock_ws_trim_first_token(char *value) {
+    if (!value) {
+        return;
+    }
+    char *comma = strchr(value, ',');
+    if (comma) {
+        *comma = '\0';
+    }
+    size_t len = strlen(value);
+    while (len > 0 && (value[len - 1] == ' ' || value[len - 1] == '\t')) {
+        value[--len] = '\0';
+    }
+    char *start = value;
+    while (*start == ' ' || *start == '\t') {
+        start++;
+    }
+    if (start != value) {
+        memmove(value, start, strlen(start) + 1);
+    }
+}
+
+void *damned_ws_open(void *handle, const char *config_json) {
+    MockSession *session = (MockSession *)handle;
+    if (!session || !config_json) {
+        mock_raise(NULL, "connect", "mock websocket invalid arguments");
+        return NULL;
+    }
+    char *url = json_get_string(config_json, "url");
+    if (!url || strstr(config_json, "mock-ws-fail")) {
+        mock_raise(session, "connect", "mock websocket handshake failed");
+        free(url);
+        return NULL;
+    }
+    MockWS *ws = (MockWS *)calloc(1, sizeof(MockWS));
+    if (!ws) {
+        free(url);
+        return NULL;
+    }
+    ws->url = url;
+    ws->error = mock_strdup("");
+    ws->timeout_mode = strstr(url, "mock-ws-timeout") != NULL;
+
+    char *offered = json_get_header_value(config_json, "sec-websocket-protocol");
+    if (offered && offered[0]) {
+        mock_ws_trim_first_token(offered);
+        if (strstr(url, "mock-ws-bad-proto")) {
+            free(offered);
+            ws->protocol = mock_strdup("unexpected");
+        } else {
+            ws->protocol = offered;
+        }
+    } else {
+        free(offered);
+    }
+
+    if (strstr(url, "mock-ws-echo-config")) {
+        mock_ws_push(ws, 1, (const unsigned char *)config_json, strlen(config_json));
+    }
+    if (strstr(url, "mock-ws-server-close")) {
+        static const unsigned char bye[] = {0x03, 0xE9, 'b', 'y', 'e'};
+        mock_ws_push(ws, 8, bye, sizeof(bye));
+    }
+    mock_set_error(session, "");
+    return ws;
+}
+
+char *damned_ws_info(void *handle) {
+    MockWS *ws = (MockWS *)handle;
+    if (!ws) {
+        return mock_strdup("{}");
+    }
+    char buffer[2048];
+    const char *protocol = ws->protocol ? ws->protocol : "";
+    if (protocol[0]) {
+        snprintf(
+            buffer,
+            sizeof(buffer),
+            "{\"status\":101,\"headers\":[[\"upgrade\",\"websocket\"],"
+            "[\"connection\",\"Upgrade\"],"
+            "[\"sec-websocket-accept\",\"mock\"],"
+            "[\"sec-websocket-protocol\",\"%s\"],"
+            "[\"set-cookie\",\"ws=1; Path=/\"]],"
+            "\"url\":\"%s\",\"conn\":{\"tls_version\":\"TLS 1.3\","
+            "\"cipher_suite\":\"TLS_AES_128_GCM_SHA256\","
+            "\"alpn\":\"http/1.1\",\"server_name\":\"example.test\","
+            "\"profile\":\"mock\"}}",
+            protocol,
+            ws->url ? ws->url : "");
+    } else {
+        snprintf(
+            buffer,
+            sizeof(buffer),
+            "{\"status\":101,\"headers\":[[\"upgrade\",\"websocket\"],"
+            "[\"connection\",\"Upgrade\"],"
+            "[\"sec-websocket-accept\",\"mock\"],"
+            "[\"set-cookie\",\"ws=1; Path=/\"]],"
+            "\"url\":\"%s\",\"conn\":{\"tls_version\":\"TLS 1.3\","
+            "\"cipher_suite\":\"TLS_AES_128_GCM_SHA256\","
+            "\"alpn\":\"http/1.1\",\"server_name\":\"example.test\","
+            "\"profile\":\"mock\"}}",
+            ws->url ? ws->url : "");
+    }
+    return mock_strdup(buffer);
+}
+
+char *damned_ws_error(void *handle) {
+    MockWS *ws = (MockWS *)handle;
+    if (!ws) {
+        return mock_strdup("");
+    }
+    return mock_strdup(ws->error ? ws->error : "");
+}
+
+long long damned_ws_send(void *handle, int opcode, const char *data, long long length, long long timeout_ms) {
+    (void)timeout_ms;
+    MockWS *ws = (MockWS *)handle;
+    if (!ws || length < 0) {
+        return -1;
+    }
+    if (ws->closed) {
+        mock_ws_raise(ws, "connect", "websocket is closed");
+        return -1;
+    }
+    const unsigned char *bytes = (const unsigned char *)(data ? data : "");
+    size_t size = (size_t)length;
+    if (opcode == 1 || opcode == 2) {
+        if (!strstr(ws->url ? ws->url : "", "mock-ws-no-echo")) {
+            mock_ws_push(ws, opcode, bytes, size);
+        }
+        if (strstr(ws->url ? ws->url : "", "mock-ws-close-after-echo")) {
+            static const unsigned char bye[] = {0x03, 0xE9, 'b', 'y', 'e'};
+            mock_ws_push(ws, 8, bye, sizeof(bye));
+            ws->closed = 1;
+        }
+    } else if (opcode == 9) {
+        mock_ws_push(ws, 10, bytes, size);
+    } else if (opcode == 8) {
+        ws->closed = 1;
+    }
+    free(ws->error);
+    ws->error = mock_strdup("");
+    return length;
+}
+
+char *damned_ws_recv(void *handle, long long timeout_ms, int *opcode, long long *out_len) {
+    (void)timeout_ms;
+    MockWS *ws = (MockWS *)handle;
+    if (!ws || !opcode || !out_len) {
+        return NULL;
+    }
+    if (ws->timeout_mode) {
+        mock_ws_raise(ws, "timeout", "mock websocket receive timed out");
+        return NULL;
+    }
+    if (ws->frame_count == 0) {
+        if (ws->closed) {
+            mock_ws_raise(ws, "connect", "websocket is closed");
+        } else {
+            mock_ws_raise(ws, "timeout", "mock websocket receive timed out");
+        }
+        return NULL;
+    }
+    MockFrame frame = ws->frames[0];
+    if (ws->frame_count > 1) {
+        memmove(ws->frames, ws->frames + 1, (ws->frame_count - 1) * sizeof(MockFrame));
+    }
+    ws->frame_count--;
+    char *buffer = (char *)malloc(frame.len + 1);
+    if (!buffer) {
+        free(frame.data);
+        return NULL;
+    }
+    if (frame.len) {
+        memcpy(buffer, frame.data, frame.len);
+    }
+    buffer[frame.len] = '\0';
+    *opcode = frame.opcode;
+    *out_len = (long long)frame.len;
+    free(frame.data);
+    free(ws->error);
+    ws->error = mock_strdup("");
+    return buffer;
+}
+
+void damned_ws_close(void *handle, int code, const char *reason) {
+    (void)code;
+    (void)reason;
+    MockWS *ws = (MockWS *)handle;
+    if (!ws) {
+        return;
+    }
+    ws->closed = 1;
+}
+
+void damned_ws_free(void *handle) {
+    MockWS *ws = (MockWS *)handle;
+    if (!ws) {
+        return;
+    }
+    size_t index;
+    for (index = 0; index < ws->frame_count; index++) {
+        free(ws->frames[index].data);
+    }
+    free(ws->frames);
+    free(ws->protocol);
+    free(ws->url);
+    free(ws->error);
+    free(ws);
+}
+
 void damned_request_cancel(void *handle, const char *cancel_id) {
     (void)handle;
     (void)cancel_id;

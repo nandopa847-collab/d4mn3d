@@ -150,6 +150,14 @@ class AsyncSession:
 
         return await asyncio.to_thread(self._session.diagnose, url, **kwargs)
 
+    async def websocket(self, url: str, **kwargs: Any):
+        """Async Session.websocket(); returns an AsyncWebSocket."""
+
+        from .websocket import AsyncWebSocket
+
+        ws = await asyncio.to_thread(self._session.websocket, url, **kwargs)
+        return AsyncWebSocket(ws)
+
     async def close(self) -> None:
         await asyncio.to_thread(self._session.close)
 

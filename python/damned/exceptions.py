@@ -14,6 +14,7 @@ __all__ = [
     "DamnedProxyError",
     "DamnedRedirectError",
     "DamnedCancelled",
+    "WebSocketClosed",
     "HTTPError",
     "ErrorPayload",
     "parse_error",
@@ -63,6 +64,24 @@ class DamnedRedirectError(DamnedError):
 
 class DamnedCancelled(DamnedError):
     """Request cancelled."""
+
+
+class WebSocketClosed(DamnedError):
+    """WebSocket closed by either peer."""
+
+    def __init__(
+        self,
+        code: int = 1005,
+        reason: str = "",
+        *,
+        url: Optional[str] = None,
+    ) -> None:
+        self.code = int(code)
+        self.reason = str(reason or "")
+        message = f"websocket closed ({self.code})"
+        if self.reason:
+            message += f": {self.reason}"
+        super().__init__(message, url=url, kind="connect")
 
 
 class HTTPError(DamnedError):

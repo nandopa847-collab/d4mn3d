@@ -1225,3 +1225,175 @@ def test_http3_version_aliases_reach_the_bridge() -> None:
 
     with Session(http_version="http/3.0") as session:
         assert session.http_version == "3"
+
+
+# websockets
+def test_websocket_echo_text_binary_and_ping() -> None:
+    from damned import OP_PONG, Session as WSSession
+
+    with WSSession(impersonate="chrome_155") as session:
+        ws = session.websocket("wss://example.test/socket")
+        assert ws.status_code == 101
+        assert ws.conn_info["alpn"] == "http/1.1"
+        assert ws.subprotocol is None
+
+        ws.send("hola")
+        assert ws.recv() == "hola"
+
+        ws.send_bytes(b"\x00\xffbin")
+        assert ws.recv() == b"\x00\xffbin"
+
+        ws.send_json({"a": 1})
+        assert ws.recv_json() == {"a": 1}
+
+        ws.ping("p")
+        opcode, payload = ws.recv_frame()
+        assert opcode == OP_PONG
+        assert payload == b"p"
+
+        ws.close(1000, "done")
+        assert ws.closed
+        assert ws.close_code == 1000
+        ws.close()
+
+
+def test_websocket_headers_cookies_origin_proxy_and_subprotocol() -> None:
+    from damned import Session as WSSession
+
+    with WSSession(
+        impersonate="chrome_155",
+        headers={"x-session": "1", "user-agent": "Custom/1"},
+        proxy=["http://p1:1", "http://p2:2"],
+    ) as session:
+        session.cookies.set("a", "1", domain="example.test", path="/")
+        ws = session.websocket(
+            "wss://example.test/mock-ws-echo-config?sig=1",
+            headers={"x-req": "2"},
+            subprotocols=["chat", "superchat"],
+            cookies={"a": "override", "b": "2"},
+        )
+        config = json.loads(ws.recv())
+        headers = {name.lower(): value for name, value in config["headers"]}
+        assert config["url"] == "wss://example.test/mock-ws-echo-config?sig=1"
+        assert config["proxy"] == "http://p1:1"
+        assert config["proxy_override"] is True
+        assert config["timeout_ms"] == 30000
+        assert config["connect_timeout_ms"] == 30000
+        assert headers["x-session"] == "1"
+        assert headers["x-req"] == "2"
+        assert headers["user-agent"] == "Custom/1"
+        assert headers["origin"] == "https://example.test"
+        assert headers["sec-websocket-protocol"] == "chat, superchat"
+        assert headers["cookie"] == "a=override; b=2"
+        assert ws.subprotocol == "chat"
+        assert ws.headers.get("sec-websocket-protocol") == "chat"
+        assert session.cookies.get_dict().get("ws") == "1"
+        ws.close()
+
+        second = session.websocket(
+            "wss://example.test/mock-ws-echo-config", proxies={"https": "http://map:3"}
+        )
+        assert json.loads(second.recv())["proxy"] == "http://map:3"
+        second.close()
+
+        third = session.websocket(
+            "wss://example.test/mock-ws-echo-config", proxy="socks5://u:p@127.0.0.1:1080"
+        )
+        assert json.loads(third.recv())["proxy"] == "socks5://u:p@127.0.0.1:1080"
+        third.close()
+
+        # Explicit empty proxy disables the session proxy.
+        direct = session.websocket("wss://example.test/mock-ws-echo-config", proxy="")
+        config = json.loads(direct.recv())
+        assert config["proxy"] == ""
+        assert config["proxy_override"] is True
+        direct.close()
+
+
+def test_websocket_origin_override_and_subprotocol_validation() -> None:
+    from damned import Session as WSSession
+    from damned import WebSocketClosed
+
+    with WSSession() as session:
+        ws = session.websocket("ws://example.test/mock-ws-echo-config", origin="")
+        headers = {k.lower(): v for k, v in json.loads(ws.recv())["headers"]}
+        assert "origin" not in headers
+        ws.close()
+
+        ws = session.websocket(
+            "ws://example.test/mock-ws-echo-config", origin="https://app.example.test"
+        )
+        headers = {k.lower(): v for k, v in json.loads(ws.recv())["headers"]}
+        assert headers["origin"] == "https://app.example.test"
+        ws.close()
+
+        with pytest.raises(DamnedError, match="unoffered subprotocol"):
+            session.websocket(
+                "wss://example.test/mock-ws-bad-proto", subprotocols=["chat"]
+            )
+
+        with pytest.raises(ValueError, match="invalid websocket subprotocol"):
+            session.websocket(
+                "wss://example.test/socket", subprotocols=["bad token"]
+            )
+
+
+def test_websocket_server_close_timeout_and_handshake_error() -> None:
+    from damned import Session as WSSession
+    from damned import WebSocketClosed
+
+    with WSSession(timeout=1.0) as session:
+        ws = session.websocket("wss://example.test/mock-ws-server-close")
+        with pytest.raises(WebSocketClosed) as caught:
+            ws.recv()
+        assert caught.value.code == 1001
+        assert caught.value.reason == "bye"
+        assert ws.closed
+
+        ws = session.websocket("wss://example.test/mock-ws-close-after-echo")
+        ws.send("hi")
+        assert ws.recv() == "hi"
+        with pytest.raises(WebSocketClosed) as caught:
+            ws.recv()
+        assert caught.value.code == 1001
+        assert ws.close_code == 1001
+
+        ws = session.websocket("wss://example.test/mock-ws-timeout")
+        with pytest.raises(DamnedTimeout):
+            ws.recv(timeout=0.05)
+        ws.close()
+
+        with pytest.raises(DamnedConnectError, match="handshake"):
+            session.websocket("wss://example.test/mock-ws-fail")
+
+
+def test_websocket_session_close_closes_open_sockets() -> None:
+    from damned import Session as WSSession
+    from damned import WebSocketClosed
+
+    session = WSSession()
+    ws = session.websocket("wss://example.test/socket")
+    assert not ws.closed
+    session.close()
+    assert session.closed
+    assert ws.closed
+    with pytest.raises(WebSocketClosed):
+        ws.recv()
+    with pytest.raises(DamnedError, match="closed"):
+        session.websocket("wss://example.test/socket")
+
+
+def test_async_websocket_roundtrip() -> None:
+    async def run() -> None:
+        async with AsyncSession(impersonate="chrome_155") as session:
+            async with await session.websocket(
+                "wss://example.test/mock-ws-echo-config"
+            ) as ws:
+                config = json.loads(await ws.recv())
+                assert config["url"].endswith("/mock-ws-echo-config")
+                await ws.send("async hola")
+                assert await ws.recv() == "async hola"
+                await ws.send_bytes(b"\x01\x02")
+                assert await ws.recv() == b"\x01\x02"
+
+    asyncio.run(run())

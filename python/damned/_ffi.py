@@ -197,6 +197,13 @@ def _configure(lib: ctypes.CDLL) -> None:
         "damned_response_read",
         "damned_response_error",
         "damned_response_close",
+        "damned_ws_open",
+        "damned_ws_info",
+        "damned_ws_error",
+        "damned_ws_send",
+        "damned_ws_recv",
+        "damned_ws_close",
+        "damned_ws_free",
         "damned_free_string",
     )
     missing = [name for name in required if not hasattr(lib, name)]
@@ -234,6 +241,19 @@ def _configure(lib: ctypes.CDLL) -> None:
         "damned_response_read": ([void_p, void_p, longlong], longlong),
         "damned_response_error": ([void_p], void_p),
         "damned_response_close": ([void_p], None),
+        "damned_ws_open": ([void_p, char_p], void_p),
+        "damned_ws_info": ([void_p], void_p),
+        "damned_ws_error": ([void_p], void_p),
+        "damned_ws_send": (
+            [void_p, ctypes.c_int, char_p, longlong, longlong],
+            longlong,
+        ),
+        "damned_ws_recv": (
+            [void_p, longlong, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(longlong)],
+            void_p,
+        ),
+        "damned_ws_close": ([void_p, ctypes.c_int, char_p], None),
+        "damned_ws_free": ([void_p], None),
         "damned_free_string": ([void_p], None),
     }
     for name, (argtypes, restype) in signatures.items():
@@ -497,6 +517,90 @@ class _Lib:
     def response_close(self, handle: int) -> None:
         if handle:
             self.cdll.damned_response_close(handle)
+
+    # -- websockets ---------------------------------------------------
+    def ws_open(self, session_handle: int, config: Dict[str, Any]) -> int:
+        raw = _json.dumps(config, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        handle = self.cdll.damned_ws_open(session_handle, raw)
+        if not handle:
+            message = self.session_error(session_handle)
+            if not _has_error(message):
+                message = self.last_error()
+            if not _has_error(message):
+                message = (
+                    '{"kind":"unknown","msg":"damned_ws_open returned NULL",'
+                    '"url":""}'
+                )
+            raise error_from_payload(message, url=config.get("url"))
+        return int(handle)
+
+    def ws_info(self, handle: int) -> Dict[str, Any]:
+        raw = _cstr(self.cdll, self.cdll.damned_ws_info(handle))
+        if not raw:
+            return {}
+        try:
+            parsed = _json.loads(raw)
+        except ValueError as exc:
+            raise DamnedError(f"invalid websocket info JSON from libdamned: {exc}") from exc
+        return parsed if isinstance(parsed, dict) else {}
+
+    def ws_error(self, handle: int) -> str:
+        if not handle:
+            return ""
+        return _cstr(self.cdll, self.cdll.damned_ws_error(handle))
+
+    def ws_send(self, handle: int, opcode: int, data: bytes, timeout_ms: int) -> None:
+        written = int(
+            self.cdll.damned_ws_send(
+                handle, int(opcode), data, len(data), int(timeout_ms)
+            )
+        )
+        if written < 0:
+            message = self.ws_error(handle)
+            if not _has_error(message):
+                message = self.last_error()
+            if not _has_error(message):
+                message = (
+                    '{"kind":"unknown","msg":"websocket send failed",'
+                    '"url":""}'
+                )
+            raise error_from_payload(message)
+
+    def ws_recv(self, handle: int, timeout_ms: int) -> Tuple[int, bytes]:
+        opcode = ctypes.c_int(0)
+        length = ctypes.c_longlong(0)
+        pointer = self.cdll.damned_ws_recv(
+            handle,
+            int(timeout_ms),
+            ctypes.byref(opcode),
+            ctypes.byref(length),
+        )
+        if not pointer:
+            message = self.ws_error(handle)
+            if not _has_error(message):
+                message = self.last_error()
+            if not _has_error(message):
+                message = (
+                    '{"kind":"unknown","msg":"websocket receive failed",'
+                    '"url":""}'
+                )
+            raise error_from_payload(message)
+        try:
+            size = int(length.value)
+            data = ctypes.string_at(pointer, size) if size > 0 else b""
+        finally:
+            self.cdll.damned_free_string(pointer)
+        return int(opcode.value), data
+
+    def ws_close(self, handle: int, code: int, reason: Union[str, bytes] = b"") -> None:
+        if not handle:
+            return
+        payload = reason.encode("utf-8") if isinstance(reason, str) else bytes(reason)
+        self.cdll.damned_ws_close(handle, int(code), payload)
+
+    def ws_free(self, handle: int) -> None:
+        if handle:
+            self.cdll.damned_ws_free(handle)
 
 
 def get_lib() -> _Lib:

@@ -20,10 +20,21 @@ from .exceptions import (
     DamnedRedirectError,
     DamnedTimeout,
     DamnedTLSError,
+    WebSocketClosed,
 )
 from .models import CaseInsensitiveHeaders, Response
 from .session import CookieJar, Session
 from .solver import CallableSolver, Challenge, Solution, Solver
+from .websocket import (
+    OP_BINARY,
+    OP_CLOSE,
+    OP_CONT,
+    OP_PING,
+    OP_PONG,
+    OP_TEXT,
+    AsyncWebSocket,
+    WebSocket,
+)
 
 __version__ = "0.1.0"
 
@@ -31,6 +42,9 @@ __all__ = [
     "__version__",
     "Session",
     "AsyncSession",
+    "WebSocket",
+    "AsyncWebSocket",
+    "WebSocketClosed",
     "Response",
     "requests",
     "CaseInsensitiveHeaders",
@@ -49,4 +63,10 @@ __all__ = [
     "DamnedRedirectError",
     "DamnedCancelled",
     "HTTPError",
+    "OP_CONT",
+    "OP_TEXT",
+    "OP_BINARY",
+    "OP_CLOSE",
+    "OP_PING",
+    "OP_PONG",
 ]

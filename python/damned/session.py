@@ -112,6 +112,23 @@ def _url_origin(url: str) -> str:
     return f"{scheme}://{host}"
 
 
+def _ws_default_origin(url: str) -> str:
+    """Return the browser-style Origin for a ws:// or wss:// URL."""
+
+    try:
+        parts = urlsplit(url)
+        scheme = (parts.scheme or "").lower()
+        if scheme == "ws":
+            scheme = "http"
+        elif scheme == "wss":
+            scheme = "https"
+        else:
+            return ""
+        return _url_origin(urlunsplit((scheme, parts.netloc, "", "", "")))
+    except ValueError:
+        return ""
+
+
 def _url_authority(url: str) -> str:
     """Return host[:port] without the default port."""
 
@@ -615,7 +632,8 @@ def _scheme_proxy(mapping: Any, url: str) -> Optional[Any]:
         scheme = (urlsplit(url).scheme or "").lower()
     except ValueError:
         scheme = ""
-    for key in (scheme, "all", "https" if scheme == "https" else "http"):
+    fallback = "https" if scheme in ("https", "wss") else "http"
+    for key in (scheme, "all", fallback):
         if key and mapping.get(key):
             return mapping[key]
     return None
@@ -670,6 +688,8 @@ class Session:
         self._handle: Optional[int] = None
         self._alt_handles: Dict[str, int] = {}
         self._base_config: Dict[str, Any] = {}
+        self._ws_lock = threading.Lock()
+        self._websockets: set = set()
 
         connect_timeout = kwargs.pop("connect_timeout", None)
         if isinstance(timeout, (tuple, list)):
@@ -1311,6 +1331,174 @@ class Session:
     def options(self, url: str, **kwargs: Any) -> Response:
         return self.request("OPTIONS", url, **kwargs)
 
+    # -- websockets ---------------------------------------------------
+    def websocket(
+        self,
+        url: str,
+        *,
+        headers: Any = None,
+        timeout: Any = None,
+        proxy: Optional[Any] = None,
+        proxies: Any = None,
+        impersonate: Optional[str] = None,
+        origin: Optional[str] = None,
+        subprotocols: Any = None,
+        cookies: Any = None,
+        omit_headers: Any = None,
+        compression: bool = True,
+    ) -> Any:
+        """Open a WebSocket (ws:// or wss://) with the session's profile.
+
+        ``compression=True`` offers ``permessage-deflate`` and negotiates it when
+        the server accepts; pass ``compression=False`` to disable the offer.
+        """
+
+        if self._closed or self._handle is None:
+            raise DamnedError("session is closed")
+        if not isinstance(compression, bool):
+            raise TypeError("compression must be a bool")
+        from .websocket import WebSocket
+
+        raw_url = str(url or "").strip()
+        try:
+            parsed = urlsplit(raw_url)
+            scheme = (parsed.scheme or "").lower()
+        except ValueError:
+            scheme = ""
+        if scheme not in ("ws", "wss") or not parsed.hostname:
+            raise DamnedError(
+                f"invalid websocket url: {raw_url}", url=raw_url, kind="invalid_url"
+            )
+
+        pairs = _headers_to_pairs(headers)
+        omit = [str(name).lower() for name in (omit_headers or ())]
+        omit_set = set(omit)
+        session_pairs = _headers_to_pairs(self.headers)
+        request_names = {name.lower() for name, _ in pairs}
+        merged: _HeaderPairs = [
+            (name, value)
+            for name, value in session_pairs
+            if name.lower() not in omit_set and name.lower() not in request_names
+        ] + pairs
+
+        if not _has_header(merged, "cookie"):
+            jar_pairs = self.cookies.pairs_for(raw_url)
+            extra_pairs = list(_cookie_pairs(cookies))
+            if jar_pairs or extra_pairs:
+                overridden = {name for name, _ in extra_pairs}
+                cookie_pairs = [
+                    (name, value)
+                    for name, value in jar_pairs
+                    if name not in overridden
+                ] + extra_pairs
+                merged.append(("cookie", _cookie_header(cookie_pairs)))
+
+        if origin is not None:
+            if origin == "":
+                merged = _drop_headers(merged, "origin")
+            else:
+                merged = _set_header(merged, "origin", str(origin))
+        elif not _has_header(merged, "origin"):
+            default_origin = _ws_default_origin(raw_url)
+            if default_origin:
+                merged.append(("origin", default_origin))
+
+        offered: List[str] = []
+        if subprotocols is not None:
+            if isinstance(subprotocols, str):
+                raw_protocols = [subprotocols]
+            else:
+                raw_protocols = [str(item) for item in subprotocols]
+            for item in raw_protocols:
+                for token in item.split(","):
+                    token = token.strip()
+                    if token:
+                        offered.append(token)
+            if not offered:
+                raise ValueError("subprotocols cannot be empty")
+            for token in offered:
+                if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F or ch in '()<>@,:;\\"/[]?={}' for ch in token):
+                    raise ValueError(f"invalid websocket subprotocol: {token!r}")
+            merged = _set_header(merged, "sec-websocket-protocol", ", ".join(offered))
+        else:
+            for name, value in merged:
+                if name.lower() == "sec-websocket-protocol":
+                    offered.extend(
+                        token.strip() for token in value.split(",") if token.strip()
+                    )
+
+        request_timeout, request_connect_timeout = _split_timeout(
+            timeout, self._connect_timeout
+        )
+        if request_timeout is None:
+            request_timeout = self.timeout
+        if request_connect_timeout is None:
+            request_connect_timeout = self._connect_timeout
+
+        ws_proxy = self._proxy_for_url(raw_url, proxy, proxies)
+        config: Dict[str, Any] = {
+            "url": raw_url,
+            "headers": [[name, value] for name, value in merged],
+            "timeout_ms": _to_ms(request_timeout),
+            "connect_timeout_ms": _to_ms(request_connect_timeout),
+            "proxy": ws_proxy,
+            "proxy_override": True,
+            "compression": bool(compression),
+        }
+        if omit:
+            config["omit_headers"] = omit
+
+        native_handle = self._handle_for(impersonate)
+        handle = self._lib.ws_open(native_handle, config)
+        handed_off = False
+        try:
+            info = self._lib.ws_info(handle)
+            raw_headers = info.get("headers") or []
+            selected_values = [
+                str(value).strip()
+                for name, value in raw_headers
+                if str(name).lower() == "sec-websocket-protocol"
+            ]
+            if selected_values:
+                selected = selected_values[-1]
+                if not selected or "," in selected or selected not in offered:
+                    raise DamnedError(
+                        f"websocket: server selected unoffered subprotocol {selected!r}",
+                        url=raw_url,
+                        kind="connect",
+                    )
+            for name, value in raw_headers:
+                if str(name).lower() == "set-cookie":
+                    self.cookies.set_from_set_cookie(str(value), raw_url)
+
+            ws = WebSocket(
+                self._lib,
+                handle,
+                raw_url,
+                info,
+                timeout=request_timeout,
+                on_close=self._unregister_websocket,
+            )
+            handed_off = True
+            with self._ws_lock:
+                self._websockets.add(ws)
+            return ws
+        except BaseException:
+            if not handed_off:
+                try:
+                    self._lib.ws_close(handle, 1002, "handshake failed")
+                except Exception:
+                    pass
+                try:
+                    self._lib.ws_free(handle)
+                except Exception:
+                    pass
+            raise
+
+    def _unregister_websocket(self, ws: Any) -> None:
+        with self._ws_lock:
+            self._websockets.discard(ws)
+
     # -- diagnostics --------------------------------------------------
     def diagnose(
         self,
@@ -1382,6 +1570,14 @@ class Session:
         if self._closed:
             return
         self._closed = True
+        with self._ws_lock:
+            sockets = list(self._websockets)
+            self._websockets.clear()
+        for ws in sockets:
+            try:
+                ws.close(1001, "session closed")
+            except Exception:
+                pass
         handles = list(self._alt_handles.values())
         self._alt_handles.clear()
         handle, self._handle = self._handle, None
