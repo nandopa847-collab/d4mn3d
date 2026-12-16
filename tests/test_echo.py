@@ -1,4 +1,4 @@
-"""Tests locales del servidor de eco (sin red y sin tlsforge).
+"""Tests locales del servidor de eco (sin red y sin damned).
 
 Valida que ``tests/servers/echo_server.py`` devuelve método, path, query,
 cabeceras **en orden** y cuerpo, usando solo ``urllib`` y sockets.

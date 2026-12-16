@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
+	profiles "damned/internal/legacyprofiles"
 	"github.com/bogdanfinn/fhttp/http2"
 	tls "github.com/bogdanfinn/utls"
-	profiles "tlsforge/internal/legacyprofiles"
 )
 
 // HTTP2Setting is one SETTINGS entry, kept in the exact wire order.

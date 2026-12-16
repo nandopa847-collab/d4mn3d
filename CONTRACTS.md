@@ -5,7 +5,7 @@ Todo el trabajo paralelo se apoya en estos contratos. Si algo no se puede cumpli
 
 ---
 
-## 1. Paquete Go `tlsforge/core`
+## 1. Paquete Go `damned/core`
 
 ```go
 package core
@@ -129,7 +129,7 @@ Reglas:
   El core los soporta, pero **el paquete Python los sigue por su cuenta**
   (manda `allow_redirects=false`) para poder rellenar `Response.history`.
 - Cookies: **no hay jar en Go**. Python parsea `Set-Cookie` con
-  `tlsforge/cookies.py` (RFC 6265bis, reglas de Chromium), mantiene el jar y
+  `damned/cookies.py` (RFC 6265bis, reglas de Chromium), mantiene el jar y
   manda un solo `cookie` por petición; un jar en Go duplicaría cada cookie.
   `Set-Cookie` múltiple se conserva: `flattenHeaders` emite una entrada por
   valor, no las une con comas.
@@ -144,45 +144,45 @@ Reglas:
 
 ---
 
-## 2. ABI C (bridge/, genera `dist/libtlsforge.so` + `dist/libtlsforge.h`)
+## 2. ABI C (bridge/, genera `dist/libdamned.so` + `dist/libdamned.h`)
 
-Todas las funciones son `//export`. Prefijo `tf_`.
-**Toda `char*` devuelta se libera con `tf_free_string`.** Nunca devolver `NULL`
+Todas las funciones son `//export`. Prefijo `damned_`.
+**Toda `char*` devuelta se libera con `damned_free_string`.** Nunca devolver `NULL`
 donde el contrato diga `char*`: devolver `""`.
 
 ```c
-char*  tf_version(void);
-char*  tf_last_error(void);                       // último error de CUALQUIER export, JSON {"kind","msg","url"}
+char*  damned_version(void);
+char*  damned_last_error(void);                       // último error de CUALQUIER export, JSON {"kind","msg","url"}
 
-void*  tf_session_new(const char* config_json);   // NULL si error
-void   tf_session_free(void* s);
-char*  tf_session_error(void* s);                 // último error, "" si no hay
-char*  tf_session_id(void* s);                    // uuid corto, para debug
+void*  damned_session_new(const char* config_json);   // NULL si error
+void   damned_session_free(void* s);
+char*  damned_session_error(void* s);                 // último error, "" si no hay
+char*  damned_session_id(void* s);                    // uuid corto, para debug
 
-void*  tf_request(void* s, const char* request_json); // NULL si error
-int    tf_response_status(void* r);
-char*  tf_response_headers(void* r);   // JSON: [["name","value"], ...] en orden
-char*  tf_response_url(void* r);
-char*  tf_response_proto(void* r);     // "HTTP/2.0"
-char*  tf_response_conn(void* r);      // JSON ConnInfo
-long long tf_response_read(void* r, char* buf, long long cap); // >0 bytes, 0 EOF, -1 error
-char*  tf_response_error(void* r);     // error de lectura, "" si no
-void   tf_response_close(void* r);
+void*  damned_request(void* s, const char* request_json); // NULL si error
+int    damned_response_status(void* r);
+char*  damned_response_headers(void* r);   // JSON: [["name","value"], ...] en orden
+char*  damned_response_url(void* r);
+char*  damned_response_proto(void* r);     // "HTTP/2.0"
+char*  damned_response_conn(void* r);      // JSON ConnInfo
+long long damned_response_read(void* r, char* buf, long long cap); // >0 bytes, 0 EOF, -1 error
+char*  damned_response_error(void* r);     // error de lectura, "" si no
+void   damned_response_close(void* r);
 
-void   tf_free_string(char* p);
+void   damned_free_string(char* p);
 ```
 
-**Envoltorio de error:** lo que devuelven `tf_session_error`, `tf_response_error` y
-`tf_last_error` es JSON: `{"kind":"...","msg":"...","url":"..."}`.
+**Envoltorio de error:** lo que devuelven `damned_session_error`, `damned_response_error` y
+`damned_last_error` es JSON: `{"kind":"...","msg":"...","url":"..."}`.
 **Sin error devuelven la cadena vacía `""`** (nunca un JSON con `kind:""`): así lo
 implementa el puente y así debe esperarlo Python. Una cadena plana NO es válida
-cuando hay error. `tf_last_error` cubre el caso en que `tf_session_new`
+cuando hay error. `damned_last_error` cubre el caso en que `damned_session_new`
 devuelve `NULL` (sin sesión no hay dónde consultar el error) y es global con mutex.
 
 Notas de implementación obligatorias:
-- Los handles son `uintptr` de un `sync.Map` (no punteros Go directos): `tf_session_new` devuelve un `id` y se resuelve con `handles.Load(id)`. Si no, el GC mueve objetos y ctypes se rompe.
-- `tf_response_read` debe funcionar con `buf == NULL && cap == 0` devolviendo el tamaño total conocido (-1 si no se conoce).
-- Un `tf_request` bloqueante por hilo. Sin estado global mutable salvo un contador de handles.
+- Los handles son `uintptr` de un `sync.Map` (no punteros Go directos): `damned_session_new` devuelve un `id` y se resuelve con `handles.Load(id)`. Si no, el GC mueve objetos y ctypes se rompe.
+- `damned_response_read` debe funcionar con `buf == NULL && cap == 0` devolviendo el tamaño total conocido (-1 si no se conoce).
+- Un `damned_request` bloqueante por hilo. Sin estado global mutable salvo un contador de handles.
 - Recuperar `panic` en cada export y convertirlo en error de sesión.
 
 ---
@@ -229,10 +229,10 @@ Campos desconocidos se ignoran (forward-compat).
 
 ---
 
-## 5. Paquete Python `tlsforge`
+## 5. Paquete Python `damned`
 
 ```python
-from tlsforge import Session, AsyncSession, Response
+from damned import Session, AsyncSession, Response
 
 s = Session(impersonate="chrome_155", proxy=None, timeout=30, verify=True)
 r = s.get("https://tls.peet.ws/api/all")
@@ -246,19 +246,19 @@ async with AsyncSession(impersonate="safari_18_0") as s:
 ```
 
 Requisitos:
-- `tlsforge/_ffi.py`: carga del `.so` (busca en `TLSFORGE_LIB`, luego `dist/`, luego junto al paquete), declara `argtypes/restype`, envuelve strings y handles.
+- `damned/_ffi.py`: carga del `.so` (busca en `DAMNED_LIB`, luego `dist/`, luego junto al paquete), declara `argtypes/restype`, envuelve strings y handles.
 - `Response`: `.status_code`, `.headers` (case-insensitive, multi-valor), `.content` (bytes), `.text` (decodifica por charset del header o utf-8), `.json()`, `.url`, `.http_version`, `.conn_info`, `.ok`, `.raise_for_status()`, `.iter_content(chunk_size)`, `.iter_lines()`, `.cookies`, `.history`, `.elapsed`, `.close()`, y de contexto.
-- Errores: `TlsForgeError` base; `TlsForgeTimeout`, `TlsForgeConnectError`, `TlsForgeTLSError`, `TlsForgeProxyError`, `TlsForgeRedirectError`; `raise_for_status` lanza `HTTPError` con `.response`.
+- Errores: `DamnedError` base; `DamnedTimeout`, `DamnedConnectError`, `DamnedTLSError`, `DamnedProxyError`, `DamnedRedirectError`; `raise_for_status` lanza `HTTPError` con `.response`.
 - `Session.request(method, url, headers=..., data=..., json=..., content=..., params=..., auth=..., cookies=..., files=..., retries=..., retry_delay=..., max_redirects=..., referer=..., proxy=..., proxies=..., impersonate=..., **kw)` + atajos `get/post/put/patch/delete/head/options`. `Session` acepta además `proxies=`, `max_redirects=`, `retries=`, `retry_delay=`, `cookies=`, `impersonate=` por petición y cabeceras de sesión mutables (`session.headers` se fusiona bajo las de la petición en cada envío).
 - `params` → query string con `urllib.parse`; `json=` → body + `content-type: application/json`; `data=` dict → `application/x-www-form-urlencoded`; bytes/str → tal cual; `files=` → `multipart/form-data` (content-type adivinado por extensión si no se da).
 - `auth=` → `Authorization: Basic ...`; `cookies=` añade cookies a esa petición encima del jar.
 - `headers` se preserva **en orden** (dict de Python conserva inserción). El orden importa: es parte del fingerprint. `default_headers=False` desactiva los defaults del perfil.
-- Cookies: **las posee Python** (`tlsforge/cookies.py`), no Go. El core no lleva `cookiejar` (si lo llevara, cada cookie viajaría dos veces). El jar replica reglas de navegador: parser propio de `Set-Cookie` (valores entrecomillados, `=` dentro del valor, varias cabeceras, fechas RFC 6265), cookie host-only vs domain, path por defecto y matching de path, `Secure`, `Expires`/`Max-Age` (con borrado), `HttpOnly`, `SameSite`, prefijos `__Host-`/`__Secure-`, rechazo de `Domain` que sea sufijo público (PSL incluida en `_data/public_suffix_list.dat.gz`) o que cruce de host, reemplazo conservando el orden de creación, orden de envío por path más largo y luego creación (como Chromium), límites por dominio (180) y globales (3000) con desalojo LRU. `Response.cookies` usa el mismo parser. API tipo `curl_cffi`: `set/get/get_dict/update/delete/clear`, dict-like; `cookies=` por petición sobrescribe cookies del jar con el mismo nombre; un rango `Set-Cookie` en un salto de redirección se aplica antes del siguiente salto. En redirecciones a otro host se eliminan `authorization`, `proxy-authorization` y una cabecera `cookie` manual.
+- Cookies: **las posee Python** (`damned/cookies.py`), no Go. El core no lleva `cookiejar` (si lo llevara, cada cookie viajaría dos veces). El jar replica reglas de navegador: parser propio de `Set-Cookie` (valores entrecomillados, `=` dentro del valor, varias cabeceras, fechas RFC 6265), cookie host-only vs domain, path por defecto y matching de path, `Secure`, `Expires`/`Max-Age` (con borrado), `HttpOnly`, `SameSite`, prefijos `__Host-`/`__Secure-`, rechazo de `Domain` que sea sufijo público (PSL incluida en `_data/public_suffix_list.dat.gz`) o que cruce de host, reemplazo conservando el orden de creación, orden de envío por path más largo y luego creación (como Chromium), límites por dominio (180) y globales (3000) con desalojo LRU. `Response.cookies` usa el mismo parser. API tipo `curl_cffi`: `set/get/get_dict/update/delete/clear`, dict-like; `cookies=` por petición sobrescribe cookies del jar con el mismo nombre; un rango `Set-Cookie` en un salto de redirección se aplica antes del siguiente salto. En redirecciones a otro host se eliminan `authorization`, `proxy-authorization` y una cabecera `cookie` manual.
 - Redirecciones: **las sigue Python**, no Go (el puente recibe siempre `allow_redirects=false`). Así `history`/`elapsed` son exactos y cada salto actualiza el jar. Reglas: 303 y 301/302 con POST → GET sin cuerpo; 307/308 conservan método y cuerpo; `https -> http` se rechaza; `max_redirects` (10 por defecto).
 - Reintentos: `retries=` reintenta `connect` en cualquier método y `timeout` solo en métodos idempotentes; `retry_delay` es la espera base, multiplicada por intento.
-- `tlsforge.requests`: fachada estilo curl_cffi (`get/post/...` con `impersonate=`, sesión efímera por llamada) para migrar scripts sin cambios.
+- `damned.requests`: fachada estilo curl_cffi (`get/post/...` con `impersonate=`, sesión efímera por llamada) para migrar scripts sin cambios.
 - Alias de perfil: nombre canónico (`chrome_155`), familia (`chrome`), y estilo curl_cffi (`chrome133`, `safari15_5`).
-- Retos JS: `Session(solver=...)` acepta un callable `solver(challenge) -> solución` o un objeto con `.solve(challenge)`. El módulo `tlsforge.solver` detecta Cloudflare/Akamai/DataDome/PerimeterX/Incapsula/Kasada, entrega un `Challenge` (`url`, `status_code`, `headers`, `body`, `kind`) y normaliza la respuesta a `Solution(cookies, headers)`; se reintenta **una vez**. Sin solver, o con `None`, el reto se devuelve intacto. `stream=True` nunca invoca al solver.
-- Diagnóstico: `Session.diagnose(url=..., profile=None, baseline=None)` y `AsyncSession.diagnose(...)` devuelven un `Diagnosis` (o `diagnose_payload(payload, profile, url, baseline)`) comparando el JSON de peet.ws contra los baselines de `tlsforge/_data/baselines/`. Normaliza GREASE y marca `tls.ja3_hash` como `SKIP`/informativo en perfiles Chromium (orden de extensiones variable); `ja4` y el resto de campos críticos siguen siendo bloqueantes.
+- Retos JS: `Session(solver=...)` acepta un callable `solver(challenge) -> solución` o un objeto con `.solve(challenge)`. El módulo `damned.solver` detecta Cloudflare/Akamai/DataDome/PerimeterX/Incapsula/Kasada, entrega un `Challenge` (`url`, `status_code`, `headers`, `body`, `kind`) y normaliza la respuesta a `Solution(cookies, headers)`; se reintenta **una vez**. Sin solver, o con `None`, el reto se devuelve intacto. `stream=True` nunca invoca al solver.
+- Diagnóstico: `Session.diagnose(url=..., profile=None, baseline=None)` y `AsyncSession.diagnose(...)` devuelven un `Diagnosis` (o `diagnose_payload(payload, profile, url, baseline)`) comparando el JSON de peet.ws contra los baselines de `damned/_data/baselines/`. Normaliza GREASE y marca `tls.ja3_hash` como `SKIP`/informativo en perfiles Chromium (orden de extensiones variable); `ja4` y el resto de campos críticos siguen siendo bloqueantes.
 - Cookies en disco: `CookieJar.save/load` y `Session/AsyncSession.save_cookies/load_cookies` usan formato Netscape `cookies.txt` (cabecera `#HttpOnly_` para HttpOnly, expiradas ignoradas). `Session(..., cookies={...})` siembra el jar. `verify` acepta `bool` o ruta PEM (`Session.ca_cert`).
 - `impersonate=` por petición en `Session.request(...)` usa handles alternativos cacheados en la sesión (se cierran con `close()`); en cada salto de redirección se recalculan `referer`, `sec-fetch-site`, `sec-fetch-user` (se omite con `omit_headers`) y `origin`, y en cambio de origen se descartan `authorization`, `proxy-authorization`, `cookie` y `host`.

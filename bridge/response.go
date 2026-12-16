@@ -12,7 +12,7 @@ import (
 	"sync"
 	"unsafe"
 
-	"tlsforge/core"
+	"damned/core"
 )
 
 // responseHandle wraps a core.Response for the C ABI.
@@ -37,6 +37,11 @@ type responseHandle struct {
 	pendingErr error
 	readErr    string
 	closed     bool
+
+	// cleanup releases the request's cancellation registration and keeps its
+	// context alive until the response body is closed. It is set by
+	// damned_request when a cancel_id is present.
+	cleanup func()
 }
 
 func newResponseHandle(resp *core.Response) *responseHandle {
@@ -60,7 +65,7 @@ func newResponseHandle(resp *core.Response) *responseHandle {
 }
 
 func (h *responseHandle) setReadError(msg string) {
-	// Read errors also feed the global tf_last_error.
+	// Read errors also feed the global damned_last_error.
 	recordError(msg)
 	h.mu.Lock()
 	h.readErr = msg
@@ -84,7 +89,7 @@ func (h *responseHandle) read(dst []byte) int {
 		if err == io.EOF {
 			return 0
 		}
-		h.readErr = err.Error()
+		h.readErr = errJSON(err)
 		return -1
 	}
 
@@ -99,7 +104,7 @@ func (h *responseHandle) read(dst []byte) int {
 		if err == io.EOF {
 			return 0
 		}
-		h.readErr = err.Error()
+		h.readErr = errJSON(err)
 		return -1
 	}
 	return 0
@@ -113,20 +118,25 @@ func (h *responseHandle) close() {
 	}
 	h.closed = true
 	body := h.body
+	cleanup := h.cleanup
+	h.cleanup = nil
 	h.mu.Unlock()
 
 	if body != nil {
 		_ = body.Close()
 	}
+	if cleanup != nil {
+		cleanup()
+	}
 }
 
-// tf_response_status returns the HTTP status code (0 for an invalid handle).
+// damned_response_status returns the HTTP status code (0 for an invalid handle).
 //
-//export tf_response_status
-func tf_response_status(r unsafe.Pointer) (status C.int) {
+//export damned_response_status
+func damned_response_status(r unsafe.Pointer) (status C.int) {
 	defer func() {
 		if r := recover(); r != nil {
-			recordError(panicJSON("tf_response_status", r))
+			recordError(panicJSON("damned_response_status", r))
 			status = 0
 		}
 	}()
@@ -138,14 +148,14 @@ func tf_response_status(r unsafe.Pointer) (status C.int) {
 	return C.int(h.status)
 }
 
-// tf_response_headers returns the headers as JSON: [["name","value"], ...] in
+// damned_response_headers returns the headers as JSON: [["name","value"], ...] in
 // wire order, duplicates preserved. Never NULL.
 //
-//export tf_response_headers
-func tf_response_headers(r unsafe.Pointer) (out *C.char) {
+//export damned_response_headers
+func damned_response_headers(r unsafe.Pointer) (out *C.char) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			recordError(panicJSON("tf_response_headers", rec))
+			recordError(panicJSON("damned_response_headers", rec))
 			out = C.CString("[]")
 		}
 	}()
@@ -161,11 +171,11 @@ func tf_response_headers(r unsafe.Pointer) (out *C.char) {
 	return C.CString(string(b))
 }
 
-//export tf_response_url
-func tf_response_url(r unsafe.Pointer) (out *C.char) {
+//export damned_response_url
+func damned_response_url(r unsafe.Pointer) (out *C.char) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			recordError(panicJSON("tf_response_url", rec))
+			recordError(panicJSON("damned_response_url", rec))
 			out = C.CString("")
 		}
 	}()
@@ -177,11 +187,11 @@ func tf_response_url(r unsafe.Pointer) (out *C.char) {
 	return toCString(h.finalURL)
 }
 
-//export tf_response_proto
-func tf_response_proto(r unsafe.Pointer) (out *C.char) {
+//export damned_response_proto
+func damned_response_proto(r unsafe.Pointer) (out *C.char) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			recordError(panicJSON("tf_response_proto", rec))
+			recordError(panicJSON("damned_response_proto", rec))
 			out = C.CString("")
 		}
 	}()
@@ -193,14 +203,14 @@ func tf_response_proto(r unsafe.Pointer) (out *C.char) {
 	return toCString(h.proto)
 }
 
-// tf_response_conn returns the ConnInfo JSON (tls_version, cipher_suite, alpn,
+// damned_response_conn returns the ConnInfo JSON (tls_version, cipher_suite, alpn,
 // server_name, ja3). Never NULL.
 //
-//export tf_response_conn
-func tf_response_conn(r unsafe.Pointer) (out *C.char) {
+//export damned_response_conn
+func damned_response_conn(r unsafe.Pointer) (out *C.char) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			recordError(panicJSON("tf_response_conn", rec))
+			recordError(panicJSON("damned_response_conn", rec))
 			out = C.CString("{}")
 		}
 	}()
@@ -216,7 +226,7 @@ func tf_response_conn(r unsafe.Pointer) (out *C.char) {
 	return C.CString(string(b))
 }
 
-// tf_response_read reads up to cap bytes into buf.
+// damned_response_read reads up to cap bytes into buf.
 //
 //	>0 bytes read
 //	 0 EOF
@@ -225,13 +235,13 @@ func tf_response_conn(r unsafe.Pointer) (out *C.char) {
 // With buf == NULL && cap == 0 it returns core.Response.Size (body size after
 // decompression) or -1 when the core does not know it.
 //
-//export tf_response_read
-func tf_response_read(r unsafe.Pointer, buf *C.char, capacity C.longlong) (n C.longlong) {
+//export damned_response_read
+func damned_response_read(r unsafe.Pointer, buf *C.char, capacity C.longlong) (n C.longlong) {
 	h, ok := lookupHandle[*responseHandle](r)
 
 	defer func() {
 		if rec := recover(); rec != nil {
-			msg := panicJSON("tf_response_read", rec)
+			msg := panicJSON("damned_response_read", rec)
 			if ok && h != nil {
 				h.setReadError(msg)
 			} else {
@@ -257,7 +267,7 @@ func tf_response_read(r unsafe.Pointer, buf *C.char, capacity C.longlong) (n C.l
 	}
 
 	if buf == nil || capacity < 0 {
-		h.setReadError("tf_response_read: invalid buffer")
+		h.setReadError("damned_response_read: invalid buffer")
 		return -1
 	}
 	if capacity == 0 {
@@ -268,13 +278,13 @@ func tf_response_read(r unsafe.Pointer, buf *C.char, capacity C.longlong) (n C.l
 	return C.longlong(h.read(dst))
 }
 
-// tf_response_error returns the last read error ("" if none). Never NULL.
+// damned_response_error returns the last read error ("" if none). Never NULL.
 //
-//export tf_response_error
-func tf_response_error(r unsafe.Pointer) (out *C.char) {
+//export damned_response_error
+func damned_response_error(r unsafe.Pointer) (out *C.char) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			recordError(panicJSON("tf_response_error", rec))
+			recordError(panicJSON("damned_response_error", rec))
 			out = C.CString("")
 		}
 	}()
@@ -289,13 +299,13 @@ func tf_response_error(r unsafe.Pointer) (out *C.char) {
 	return toCString(msg)
 }
 
-// tf_response_close closes the body and releases the handle (idempotent).
+// damned_response_close closes the body and releases the handle (idempotent).
 //
-//export tf_response_close
-func tf_response_close(r unsafe.Pointer) {
+//export damned_response_close
+func damned_response_close(r unsafe.Pointer) {
 	defer func() {
 		if rec := recover(); rec != nil {
-			recordError(panicJSON("tf_response_close", rec))
+			recordError(panicJSON("damned_response_close", rec))
 		}
 	}()
 

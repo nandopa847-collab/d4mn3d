@@ -3,13 +3,13 @@ requires = ["setuptools>=64"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tlsforge"
+name = "damned"
 version = "0.1.0"
-description = "HTTP client with real browser impersonation (TLS, HTTP/2 and header order) via libtlsforge"
+description = "HTTP client with real browser impersonation (TLS, HTTP/2 and header order) via libdamned"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
-authors = [{ name = "tlsforge" }]
+authors = [{ name = "damned" }]
 keywords = ["http", "tls", "fingerprint", "impersonation", "curl_cffi", "ja3"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -25,11 +25,11 @@ test = ["pytest>=7"]
 
 [tool.setuptools]
 package-dir = { "" = "." }
-packages = ["tlsforge"]
+packages = ["damned"]
 include-package-data = true
 
 [tool.setuptools.package-data]
-tlsforge = [
+damned = [
     "_lib/*.so",
     "_lib/*.dylib",
     "_lib/*.dll",

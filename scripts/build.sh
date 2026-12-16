@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Compila el puente c-shared de tlsforge y publica los artefactos donde los
-# busca el paquete Python (dist/ + Python/tlsforge/_lib/).
+# Compila el puente c-shared de damned y publica los artefactos donde los
+# busca el paquete Python (dist/ + Python/damned/_lib/).
 #
 # Requisitos: Go 1.27+ con cgo habilitado y un compilador C (gcc/clang).
 set -euo pipefail
@@ -10,9 +10,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 DIST="$ROOT/dist"
-PYLIB="$ROOT/python/tlsforge/_lib"
-SO_NAME="libtlsforge.so"
-H_NAME="libtlsforge.h"
+PYLIB="$ROOT/python/damned/_lib"
+SO_NAME="libdamned.so"
+H_NAME="libdamned.h"
 
 die() {
 	echo "error: $*" >&2
@@ -38,7 +38,7 @@ fi
 [[ -d "$ROOT/bridge" ]] || die "falta el directorio bridge/ (¿repo incompleto?)."
 
 # --- Versión -------------------------------------------------------------
-VERSION="${TLSFORGE_VERSION:-}"
+VERSION="${DAMNED_VERSION:-}"
 if [[ -z "$VERSION" ]]; then
 	VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
 fi

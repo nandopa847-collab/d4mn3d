@@ -1,9 +1,9 @@
-tlsforge — third-party notices
+damned — third-party notices
 ================================
 
-tlsforge itself is distributed under the MIT License (see LICENSE).
+damned itself is distributed under the MIT License (see LICENSE).
 
-tlsforge includes local forks and adapted code from the following projects:
+damned includes local forks and adapted code from the following projects:
 
 1. third_party/quic-go-utls
    Local fork of github.com/quic-go/quic-go (via

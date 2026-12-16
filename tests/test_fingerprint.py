@@ -74,8 +74,8 @@ REQUEST_TIMEOUT = 30.0
 
 
 @pytest.fixture(scope="module")
-def tlsforge_module():
-    return pytest.importorskip("tlsforge", reason=core.tlsforge_hint())
+def damned_module():
+    return pytest.importorskip("damned", reason=core.damned_hint())
 
 
 def _baseline_path(profile: str) -> Path:
@@ -173,7 +173,7 @@ def test_baseline_files_are_valid():
 
 @pytest.mark.network
 @pytest.mark.parametrize("profile", PROFILES)
-def test_profile_matches_baseline(profile, tlsforge_module):
+def test_profile_matches_baseline(profile, damned_module):
     baseline_path = _baseline_path(profile)
     if not baseline_path.is_file():
         pytest.skip(
@@ -188,7 +188,7 @@ def test_profile_matches_baseline(profile, tlsforge_module):
             profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT
         )
     except core.TlsforgeUnavailable:
-        pytest.skip(core.tlsforge_hint())
+        pytest.skip(core.damned_hint())
     except Exception as exc:  # red caída / timeout / perfil inválido
         pytest.fail("petición a peet.ws falló: %s: %s" % (type(exc).__name__, exc))
 
@@ -223,13 +223,13 @@ def test_profile_matches_baseline(profile, tlsforge_module):
 
 @pytest.mark.network
 @pytest.mark.parametrize("profile", ["chrome_155", "chrome_120"])
-def test_chromium_permutes_extensions_like_real_chrome(profile, tlsforge_module):
+def test_chromium_permutes_extensions_like_real_chrome(profile, damned_module):
     """Real Chrome permutes TLS extensions per connection: JA3 varies, JA4 not."""
     try:
         first = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
         second = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
     except core.TlsforgeUnavailable:
-        pytest.skip(core.tlsforge_hint())
+        pytest.skip(core.damned_hint())
 
     if first["tls"]["ja3_hash"] == second["tls"]["ja3_hash"]:
         pytest.skip("las dos conexiones coincidieron por azar; reintenta")
@@ -239,19 +239,19 @@ def test_chromium_permutes_extensions_like_real_chrome(profile, tlsforge_module)
 
 @pytest.mark.network
 @pytest.mark.parametrize("profile", ["firefox_155", "safari_27_0"])
-def test_firefox_and_safari_keep_a_stable_ja3(profile, tlsforge_module):
+def test_firefox_and_safari_keep_a_stable_ja3(profile, damned_module):
     try:
         first = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
         second = core.fetch_peet(profile, url=core.PEET_ALL_URL, timeout=REQUEST_TIMEOUT)[1]
     except core.TlsforgeUnavailable:
-        pytest.skip(core.tlsforge_hint())
+        pytest.skip(core.damned_hint())
 
     assert first["tls"]["ja3_hash"] == second["tls"]["ja3_hash"]
     assert first["tls"]["ja4"] == second["tls"]["ja4"]
 
 
 @pytest.mark.network
-def test_baselines_match_known_profiles(tlsforge_module):
+def test_baselines_match_known_profiles(damned_module):
     """Avisa de baselines huérfanos (perfil que ya no existe en la v1)."""
     if not BASELINES_DIR.is_dir():
         pytest.skip("no hay tests/baselines/")

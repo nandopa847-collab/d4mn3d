@@ -13,12 +13,12 @@ from pathlib import Path
 import pytest
 
 import echo_server
-from tlsforge import Session, TlsForgeError
+from damned import Session, DamnedError
 
-LIB = os.environ.get("TLSFORGE_LIB", "")
+LIB = os.environ.get("DAMNED_LIB", "")
 pytestmark = pytest.mark.skipif(
     not LIB or not Path(LIB).is_file(),
-    reason="libtlsforge.so no compilada (exporta TLSFORGE_LIB)",
+    reason="libdamned.so no compilada (exporta DAMNED_LIB)",
 )
 
 
@@ -45,7 +45,7 @@ def test_http3_mode_falls_back_to_http1_for_http_urls(base_url) -> None:
 
 def test_http3_strict_rejects_plain_http(base_url) -> None:
     with Session(impersonate="chrome_155", http_version="3only", timeout=10) as session:
-        with pytest.raises(TlsForgeError, match="only https"):
+        with pytest.raises(DamnedError, match="only https"):
             session.get(base_url + "/echo")
 
 

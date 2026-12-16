@@ -1,7 +1,7 @@
-# Contribuir a tlsforge
+# Contribuir a D4MN3D
 
 Gracias por ayudar. El proyecto es pequeño y directo: motor en Go (`core/`),
-puente C (`bridge/`), API Python (`python/tlsforge/`) y pruebas de
+puente C (`bridge/`), API Python (`python/damned/`) y pruebas de
 comportamiento (`python/tests/`, `tests/`).
 
 ## Entorno
@@ -12,7 +12,7 @@ Requisitos:
 - Python 3.9+ (probado con 3.12) y `pytest` para las pruebas.
 
 ```bash
-./scripts/build.sh                 # genera dist/libtlsforge.so y lo copia a python/tlsforge/_lib/
+./scripts/build.sh                 # genera dist/libdamned.so y lo copia a python/damned/_lib/
 pip install -e python              # opcional, para usar el paquete instalado
 ```
 
@@ -27,10 +27,10 @@ CGO_ENABLED=1 go test ./core/ -count=1
 PYTHONPATH=python python -m pytest python/tests -q
 
 # Integración local con el .so real (servidor de eco, sin red)
-PYTHONPATH=python TLSFORGE_LIB="$PWD/dist/libtlsforge.so" python -m pytest tests -m "not network" -q
+PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" python -m pytest tests -m "not network" -q
 
 # Huellas reales contra tls.peet.ws (opcional, necesita red)
-PYTHONPATH=python TLSFORGE_LIB="$PWD/dist/libtlsforge.so" python -m pytest tests -m network -q
+PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" python -m pytest tests -m network -q
 ```
 
 `python/tests/conftest.py` sustituye la biblioteca nativa por `mocklib.c`, así
@@ -53,11 +53,11 @@ el cliente ya validado):
 PYTHONPATH=python python scripts/fingerprint_report.py \
     --profile chrome_155 \
     --out tests/baselines/chrome_155.json
-cp tests/baselines/chrome_155.json python/tlsforge/_data/baselines/chrome_155.json
+cp tests/baselines/chrome_155.json python/damned/_data/baselines/chrome_155.json
 ```
 
-Los baselines de `tests/baselines/` y `python/tlsforge/_data/baselines/` deben
-ser idénticos (`diff -rq tests/baselines python/tlsforge/_data/baselines`).
+Los baselines de `tests/baselines/` y `python/damned/_data/baselines/` deben
+ser idénticos (`diff -rq tests/baselines python/damned/_data/baselines`).
 
 Compara el `git diff` antes de commitear: un baseline generado con un motor roto
 congela el error. `Session.diagnose()` usa esos baselines empaquetados.

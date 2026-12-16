@@ -3,7 +3,7 @@ package core
 import (
 	"strings"
 
-	profiles "tlsforge/internal/legacyprofiles"
+	profiles "damned/internal/legacyprofiles"
 )
 
 // HTTP/3 fingerprint fields of a browser profile.

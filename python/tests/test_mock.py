@@ -1,7 +1,7 @@
-"""End-to-end tests for the Python layer against a fake ``libtlsforge.so``.
+"""End-to-end tests for the Python layer against a fake ``libdamned.so``.
 
-``mocklib.c`` implements the 16 ``tf_*`` functions with fixed responses, so
-these tests do not need the real Go engine.
+``mocklib.c`` implements the ``damned_*`` functions with fixed responses, so these
+tests do not need the real Go engine.
 """
 
 from __future__ import annotations
@@ -18,29 +18,20 @@ from pathlib import Path
 import pytest
 
 MOCK_SOURCE = Path(__file__).with_name("mocklib.c")
-MOCK_DIR = Path("/tmp/tlsforge_mock")
-MOCK_LIBRARY = MOCK_DIR / "libtlsforge_mock.so"
+MOCK_DIR = Path("/tmp/damned_mock")
+MOCK_LIBRARY = MOCK_DIR / "libdamned_mock.so"
 
 # Allow running the tests from the repository root, not just from python/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-# Must be set before the first Session() is created; _ffi loads lazily.
-os.environ["TLSFORGE_LIB"] = str(MOCK_LIBRARY)
+def _ensure_mock_library() -> bool:
+    """Build the mock before any test can construct a Session.
 
-from tlsforge import (  # noqa: E402  (env var must be set first)
-    AsyncSession,
-    HTTPError,
-    Session,
-    TlsForgeConnectError,
-    TlsForgeError,
-    TlsForgeRedirectError,
-    TlsForgeTimeout,
-    TlsForgeTLSError,
-)
+    Pytest imports every module before running tests; other modules create a
+    Session just to inspect method signatures, so the mock must already exist
+    by then or they could load the real library and cache it for the process.
+    """
 
-
-@pytest.fixture(scope="session", autouse=True)
-def mock_library() -> None:
     MOCK_DIR.mkdir(parents=True, exist_ok=True)
     stale = (
         not MOCK_LIBRARY.is_file()
@@ -49,7 +40,7 @@ def mock_library() -> None:
     if stale:
         gcc = shutil.which("gcc") or shutil.which("cc")
         if not gcc:
-            pytest.skip("gcc is required to build the mock library")
+            return False
         subprocess.run(
             [
                 gcc,
@@ -64,6 +55,31 @@ def mock_library() -> None:
             ],
             check=True,
         )
+    return MOCK_LIBRARY.is_file()
+
+
+_MOCK_BUILT = _ensure_mock_library()
+
+# Must be set before the first Session() is created; _ffi loads lazily.
+os.environ["DAMNED_LIB"] = str(MOCK_LIBRARY)
+
+from damned import (  # noqa: E402  (env var must be set first)
+    AsyncSession,
+    HTTPError,
+    Session,
+    DamnedCancelled,
+    DamnedConnectError,
+    DamnedError,
+    DamnedRedirectError,
+    DamnedTimeout,
+    DamnedTLSError,
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def mock_library() -> None:
+    if not _MOCK_BUILT and not _ensure_mock_library():
+        pytest.skip("gcc is required to build the mock library")
     assert MOCK_LIBRARY.is_file()
 
 
@@ -201,6 +217,105 @@ def test_request_options_reach_the_bridge() -> None:
         assert sent["stream"] is True
 
 
+class _LazySource:
+    """Non-seekable source that records the largest read it was asked for."""
+
+    def __init__(self, data: bytes) -> None:
+        self.data = data
+        self.pos = 0
+        self.max_read = 0
+
+    def read(self, size: int = -1) -> bytes:
+        if size is None or size < 0:
+            size = len(self.data) - self.pos
+        self.max_read = max(self.max_read, size)
+        chunk = self.data[self.pos : self.pos + size]
+        self.pos += len(chunk)
+        return chunk
+
+
+def test_multipart_large_file_is_streamed_in_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data = b"0123456789abcdef" * (20 * 1024)  # 320 KiB, several read chunks
+    source = _LazySource(data)
+    with Session() as session:
+        chunks = _capture_upload(monkeypatch, session)
+        response = session.post(
+            "https://example.test/echo",
+            data={"field": "value"},
+            files={"big": ("big.bin", source, "application/octet-stream")},
+        )
+        sent = _sent_request(response)
+        body = b"".join(chunks)
+
+    assert sent["body_b64"] == ""
+    assert sent["body_upload"].isdigit()
+    # Unknown length: no content_length field and the transport sends chunked.
+    assert "content_length" not in sent
+    assert _header_values(sent["headers"], "content-type")[0].startswith(
+        "multipart/form-data; boundary="
+    )
+    assert data in body
+    assert body.count(data) == 1
+    # Never read the whole file at once, and each pipe write is bounded too.
+    assert 0 < source.max_read <= 64 * 1024
+    assert max(len(chunk) for chunk in chunks) <= 64 * 1024
+
+
+def test_multipart_content_length_is_computed_for_seekable_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    with Session() as session:
+        chunks = _capture_upload(monkeypatch, session)
+        response = session.post(
+            "https://example.test/echo",
+            files={"doc": ("doc.bin", io.BytesIO(b"abc" * 5000), "application/octet-stream")},
+        )
+        sent = _sent_request(response)
+        body = b"".join(chunks)
+
+    assert sent["content_length"] == len(body)
+    assert sent["content_length"] > 15000
+
+
+def test_request_timeout_tuple_reaches_the_bridge() -> None:
+    with Session(timeout=(1.25, 4.5)) as session:
+        sent = _sent_request(session.get("https://example.test/echo"))
+        assert sent["connect_timeout_ms"] == 1250
+        assert sent["timeout_ms"] == 4500
+
+        sent = _sent_request(
+            session.get("https://example.test/echo", timeout=(0.5, 2.0))
+        )
+        assert sent["connect_timeout_ms"] == 500
+        assert sent["timeout_ms"] == 2000
+
+
+def test_cancel_event_already_set_skips_native_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    event = threading.Event()
+    event.set()
+    with Session() as session:
+        called: list = []
+        monkeypatch.setattr(session._lib, "request", lambda *a, **k: called.append(1))
+        with pytest.raises(DamnedCancelled) as caught:
+            session.get("https://example.test/echo", cancel_event=event)
+
+    assert caught.value.kind == "cancelled"
+    assert called == []
+
+
+def test_invalid_cancel_event_is_rejected() -> None:
+    with Session() as session, pytest.raises(TypeError):
+        session.get("https://example.test/echo", cancel_event=object())
+
+
 # ---------------------------------------------------------------------------
 # cookies
 # ---------------------------------------------------------------------------
@@ -268,7 +383,7 @@ def test_context_manager_and_close() -> None:
         assert not session.closed
     assert session.closed
 
-    with pytest.raises(TlsForgeError):
+    with pytest.raises(DamnedError):
         session.get("https://example.test/")
 
     session.close()  # idempotent
@@ -276,20 +391,20 @@ def test_context_manager_and_close() -> None:
 
 def test_error_mapping() -> None:
     with Session() as session:
-        with pytest.raises(TlsForgeTimeout) as timeout_error:
+        with pytest.raises(DamnedTimeout) as timeout_error:
             session.get("https://example.test/mock-timeout")
         assert timeout_error.value.kind == "timeout"
         assert timeout_error.value.message == "mock request timed out"
 
-        with pytest.raises(TlsForgeConnectError) as connect_error:
+        with pytest.raises(DamnedConnectError) as connect_error:
             session.get("https://example.test/mock-connect")
         assert connect_error.value.kind == "connect"
 
-        with pytest.raises(TlsForgeRedirectError) as redirect_error:
+        with pytest.raises(DamnedRedirectError) as redirect_error:
             session.get("https://example.test/mock-redirect")
         assert redirect_error.value.kind == "too_many_redirects"
 
-        with pytest.raises(TlsForgeError) as invalid_url_error:
+        with pytest.raises(DamnedError) as invalid_url_error:
             session.get("https://example.test/mock-invalid-url")
         assert invalid_url_error.value.kind == "invalid_url"
 
@@ -299,7 +414,7 @@ def test_error_mapping() -> None:
 
 def test_json_error_with_kind_tls() -> None:
     with Session() as session:
-        with pytest.raises(TlsForgeTLSError) as caught:
+        with pytest.raises(DamnedTLSError) as caught:
             session.get("https://example.test/mock-tls")
 
     error = caught.value
@@ -312,7 +427,7 @@ def test_json_error_with_kind_tls() -> None:
 def test_response_read_error_is_json_and_mapped() -> None:
     with Session() as session:
         response = session.get("https://example.test/mock-body-error", stream=True)
-        with pytest.raises(TlsForgeError) as caught:
+        with pytest.raises(DamnedError) as caught:
             list(response.iter_content(4))
 
     assert caught.value.kind == "read"
@@ -320,7 +435,7 @@ def test_response_read_error_is_json_and_mapped() -> None:
 
 
 def test_session_creation_failure_uses_tf_last_error() -> None:
-    with pytest.raises(TlsForgeTLSError) as caught:
+    with pytest.raises(DamnedTLSError) as caught:
         Session(fail_session=True)
 
     error = caught.value
@@ -366,7 +481,7 @@ def test_async_shortcuts_and_close() -> None:
         assert session.closed
         await session.close()
 
-        with pytest.raises(TlsForgeError):
+        with pytest.raises(DamnedError):
             await session.get("https://example.test/")
 
     asyncio.run(run())
@@ -376,7 +491,7 @@ def test_async_shortcuts_and_close() -> None:
 # solver hook (F1.5): challenge -> solver -> one retry
 # ---------------------------------------------------------------------------
 def test_solver_retries_once_and_installs_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     calls: list = []
 
@@ -414,7 +529,7 @@ def test_solver_retries_once_and_installs_cookies(monkeypatch: pytest.MonkeyPatc
 
 
 def test_solver_none_response_keeps_challenge(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     calls: list = []
 
@@ -434,7 +549,7 @@ def test_solver_none_response_keeps_challenge(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_no_solver_never_retries(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     calls: list = []
 
@@ -452,7 +567,7 @@ def test_no_solver_never_retries(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_stream_skips_solver(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     calls: list = []
 
@@ -473,7 +588,7 @@ def test_stream_skips_solver(monkeypatch: pytest.MonkeyPatch) -> None:
 # redirects in Python (for .history/.elapsed), auth, cookies, files, retries
 # ---------------------------------------------------------------------------
 def test_redirects_are_followed_with_history(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     hops: list = []
 
@@ -506,7 +621,7 @@ def test_redirects_are_followed_with_history(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_post_302_becomes_get_without_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     seen: list = []
 
@@ -529,7 +644,7 @@ def test_post_302_becomes_get_without_body(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_redirect_limit_is_enforced_in_python(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
         return Response(302, [("location", "/again")], b"", url, "HTTP/1.1")
@@ -537,12 +652,12 @@ def test_redirect_limit_is_enforced_in_python(monkeypatch: pytest.MonkeyPatch) -
     session = Session()
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
 
-    with pytest.raises(TlsForgeRedirectError):
+    with pytest.raises(DamnedRedirectError):
         session.get("https://example.test/loop", max_redirects=3)
 
 
 def test_https_to_http_redirect_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
         return Response(
@@ -552,12 +667,12 @@ def test_https_to_http_redirect_is_refused(monkeypatch: pytest.MonkeyPatch) -> N
     session = Session()
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
 
-    with pytest.raises(TlsForgeRedirectError):
+    with pytest.raises(DamnedRedirectError):
         session.get("https://example.test/secure")
 
 
 def test_allow_redirects_false_returns_the_hop(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
         return Response(
@@ -573,8 +688,21 @@ def test_allow_redirects_false_returns_the_hop(monkeypatch: pytest.MonkeyPatch) 
     assert response.history == []
 
 
-def test_multipart_files_and_fields() -> None:
+def _capture_upload(monkeypatch: pytest.MonkeyPatch, session: Session) -> list:
+    chunks: list = []
+    original = session._lib.upload_write
+
+    def spy(handle, data):
+        chunks.append(bytes(data))
+        original(handle, data)
+
+    monkeypatch.setattr(session._lib, "upload_write", spy)
+    return chunks
+
+
+def test_multipart_files_and_fields(monkeypatch: pytest.MonkeyPatch) -> None:
     with Session() as session:
+        chunks = _capture_upload(monkeypatch, session)
         response = session.post(
             "https://example.test/echo",
             data={"field": "value"},
@@ -585,7 +713,12 @@ def test_multipart_files_and_fields() -> None:
         content_type = _header_values(sent["headers"], "content-type")[0]
         assert content_type.startswith("multipart/form-data; boundary=")
         boundary = content_type.split("boundary=", 1)[1]
-        body = base64.b64decode(sent["body_b64"])
+        # Multipart is streamed through the upload pipe, never base64-encoded
+        # into the request JSON.
+        assert sent["body_b64"] == ""
+        assert sent["body_upload"].isdigit()
+        body = b"".join(chunks)
+        assert sent["content_length"] == len(body)
 
         assert f"--{boundary}".encode() in body
         assert b'name="field"' in body and b"value" in body
@@ -594,21 +727,81 @@ def test_multipart_files_and_fields() -> None:
         assert body.rstrip().endswith(f"--{boundary}--".encode())
 
 
-def test_multipart_guesses_content_type_and_reads_files(tmp_path) -> None:
+def test_multipart_guesses_content_type_and_reads_files(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = tmp_path / "note.json"
     path.write_bytes(b'{"ok":true}')
 
     with Session() as session, open(path, "rb") as handle:
+        chunks = _capture_upload(monkeypatch, session)
         response = session.post(
             "https://example.test/echo",
             files={"doc": handle},
         )
         sent = _sent_request(response)
-        body = base64.b64decode(sent["body_b64"])
+        body = b"".join(chunks)
 
+        assert sent["content_length"] == len(body)
         assert b'filename="note.json"' in body
         assert b"Content-Type: application/json" in body
         assert b'{"ok":true}' in body
+
+
+def _spy_upload_release(
+    monkeypatch: pytest.MonkeyPatch, session: Session
+) -> list:
+    released: list = []
+    original = session._lib.upload_release
+
+    def spy(handle):
+        released.append(handle)
+        original(handle)
+
+    monkeypatch.setattr(session._lib, "upload_release", spy)
+    return released
+
+
+def test_upload_handle_is_owned_by_response(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a successful request the native response owns the upload pipe.
+
+    The Python side must not release it in its ``finally``: the transport may
+    still be draining the HTTP/1 write loop when the headers arrive, and a
+    premature release races the producer (seen as a flaky 307 redirect).
+    """
+
+    with Session() as session:
+        released = _spy_upload_release(monkeypatch, session)
+        response = session.post(
+            "https://example.test/echo",
+            files={"upload": ("hello.txt", b"hola")},
+        )
+        sent = _sent_request(response)
+
+        assert sent.get("body_upload")
+        assert released == []
+
+        response.close()
+        # Native response_close owns the handle; the Python layer never frees
+        # it a second time.
+        assert released == []
+
+
+def test_upload_handle_released_when_request_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with Session() as session:
+        released = _spy_upload_release(monkeypatch, session)
+
+        with pytest.raises(DamnedTimeout):
+            session.post(
+                "https://example.test/mock-timeout",
+                files={"upload": ("hello.txt", b"hola")},
+            )
+
+        assert len(released) == 1
 
 
 def test_basic_auth_and_per_request_cookies() -> None:
@@ -627,14 +820,14 @@ def test_basic_auth_and_per_request_cookies() -> None:
 
 
 def test_retries_connect_errors(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     calls: list = []
 
     def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
         calls.append(url)
         if len(calls) < 3:
-            raise TlsForgeConnectError("connection refused")
+            raise DamnedConnectError("connection refused")
         return Response(200, [], b"ok", url, "HTTP/1.1")
 
     session = Session()
@@ -646,7 +839,7 @@ def test_retries_connect_errors(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(calls) == 3
 
     calls.clear()
-    with pytest.raises(TlsForgeConnectError):
+    with pytest.raises(DamnedConnectError):
         session.get("https://example.test/dead", retries=1)
     assert len(calls) == 2
 
@@ -656,19 +849,90 @@ def test_post_is_not_retried_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None
 
     def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
         calls.append(method)
-        raise TlsForgeTimeout("timed out")
+        raise DamnedTimeout("timed out")
 
     session = Session()
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
 
-    with pytest.raises(TlsForgeTimeout):
+    with pytest.raises(DamnedTimeout):
         session.post("https://example.test/pay", data={"x": "1"}, retries=3)
 
     assert calls == ["POST"]
 
 
+def test_retry_does_not_replay_non_seekable_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list = []
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(method)
+        raise DamnedConnectError("connection refused")
+
+    class Source:
+        def __init__(self) -> None:
+            self.pos = 0
+
+        def read(self, size: int) -> bytes:
+            if self.pos:
+                return b""
+            self.pos = 1
+            return b"payload"
+
+    session = Session()
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    with pytest.raises(DamnedConnectError):
+        session.post(
+            "https://example.test/upload",
+            files={"file": ("once.bin", Source(), "application/octet-stream")},
+            retries=2,
+        )
+
+    assert calls == ["POST"]
+
+
+def test_solver_does_not_replay_non_seekable_upload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from damned.models import Response
+
+    calls: list = []
+    solved: list = []
+
+    def fake_once(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
+        calls.append(method)
+        return Response(
+            403,
+            [("cf-mitigated", "challenge")],
+            b"<html>Just a moment...</html>",
+            url,
+            "HTTP/2.0",
+        )
+
+    class Source:
+        def read(self, size: int) -> bytes:
+            return b""
+
+    def solver(challenge):  # noqa: ANN001, ANN202
+        solved.append(challenge)
+        return {"cookies": {"cf_clearance": "abc"}}
+
+    session = Session(solver=solver)
+    monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
+
+    response = session.post(
+        "https://example.test/upload",
+        files={"file": ("once.bin", Source(), "application/octet-stream")},
+    )
+
+    assert response.status_code == 403
+    assert calls == ["POST"]
+    assert solved == []
+
+
 def test_cross_host_redirect_does_not_leak_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     seen: list = []
 
@@ -699,7 +963,7 @@ def test_cross_host_redirect_does_not_leak_credentials(monkeypatch: pytest.Monke
 # per-hop redirect header coherence and per-request impersonation
 # ---------------------------------------------------------------------------
 def _capture_redirect(monkeypatch: pytest.MonkeyPatch, location: str, status: int = 302):
-    from tlsforge.models import Response
+    from damned.models import Response
 
     seen: list = []
 
@@ -949,7 +1213,7 @@ def test_content_and_referer_shorthands() -> None:
 
 
 def test_session_level_redirect_and_retry_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tlsforge.models import Response
+    from damned.models import Response
 
     def always_redirect(self, method, url, headers=None, data=None, **kwargs):  # noqa: ANN001, ANN202
         return Response(302, [("location", "/again")], b"", url, "HTTP/1.1")
@@ -962,7 +1226,7 @@ def test_session_level_redirect_and_retry_defaults(monkeypatch: pytest.MonkeyPat
         assert session.retries == 1
 
         # Session max_redirects is used when the request does not pass one.
-        with pytest.raises(TlsForgeRedirectError):
+        with pytest.raises(DamnedRedirectError):
             session.get("https://example.com/start")
 
         # allow_redirects=False still returns the 3xx hop.

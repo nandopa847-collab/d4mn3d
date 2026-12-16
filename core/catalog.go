@@ -7,13 +7,13 @@ import (
 	tls "github.com/bogdanfinn/utls"
 )
 
-// This file is tlsforge's own browser profile catalog.
+// This file is damned's own browser profile catalog.
 //
 // Profiles declared here take precedence over the legacy compatibility table
 // in internal/legacyprofiles.  Each profile is built from browser parameters
 // (TLS ClientHello, HTTP/2 SETTINGS/window/pseudo-header order, default
 // headers) and is verified against real browser captures with the baselines
-// shipped under python/tlsforge/_data/baselines.
+// shipped under python/damned/_data/baselines.
 
 type catalogProfile struct {
 	Name        string
@@ -79,7 +79,7 @@ var (
 	}
 )
 
-// ownCatalog holds tlsforge's maintained profiles.  Legacy names still resolve
+// ownCatalog holds damned's maintained profiles.  Legacy names still resolve
 // through internal/legacyprofiles.
 var ownCatalog = map[string]*catalogProfile{
 	"chrome_155": {

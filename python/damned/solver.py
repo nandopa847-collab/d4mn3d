@@ -1,6 +1,6 @@
 """Challenge detection and the pluggable solver hook (F1.5).
 
-`tlsforge` speaks HTTP only: it can never run the JavaScript of a Cloudflare
+`damned` speaks HTTP only: it can never run the JavaScript of a Cloudflare
 "Just a moment..." interstitial.  What it *can* do is notice that a challenge
 was served and hand it to whatever solver you already pay for (a captcha
 service, a headless browser elsewhere, a cookie you pasted by hand) and then
@@ -116,7 +116,7 @@ def as_solver(value: Any) -> Optional[Solver]:
 def detect_challenge(response: Any) -> Optional[Challenge]:
     """Return a :class:`Challenge` when `response` looks like an interstitial.
 
-    `response` is a :class:`tlsforge.models.Response`; the body must already be
+    `response` is a :class:`damned.models.Response`; the body must already be
     buffered, which the Session guarantees before calling this.
     """
 

@@ -52,7 +52,7 @@ class EchoHandler(BaseHTTPRequestHandler):
     """Handler que refleja la petición como JSON."""
 
     protocol_version = "HTTP/1.1"
-    server_version = "tlsforge-echo/1.0"
+    server_version = "damned-echo/1.0"
     sys_version = ""
 
     # -- lectura del cuerpo -------------------------------------------------

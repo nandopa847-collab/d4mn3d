@@ -1,9 +1,9 @@
-"""ctypes bindings for the native ``libtlsforge`` ABI.
+"""ctypes bindings for the native ``libdamned`` ABI.
 
-Only the 16 functions declared in ``CONTRACTS.md`` §2 are used.  Functions
+Only the functions declared in ``CONTRACTS.md`` §2 are used.  Functions
 returning ``char*`` are declared as ``c_void_p`` so the pointer can be handed
-back to ``tf_free_string`` (declaring ``c_char_p`` would make ctypes copy the
-bytes and lose the pointer, leaking the string).  ``tf_last_error`` is the one
+back to ``damned_free_string`` (declaring ``c_char_p`` would make ctypes copy the
+bytes and lose the pointer, leaking the string).  ``damned_last_error`` is the one
 exception, as requested by the contract update: it is read directly as
 ``c_char_p``.
 """
@@ -16,23 +16,23 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
-from .exceptions import TlsForgeError, error_from_payload, parse_error
+from .exceptions import DamnedError, error_from_payload, parse_error
 
 __all__ = ["load_library", "get_lib", "LibError", "_Lib", "library_path"]
 
-_LIB_BASENAME = "libtlsforge.so"
-_LIB_ENV = "TLSFORGE_LIB"
+_LIB_BASENAME = "libdamned.so"
+_LIB_ENV = "DAMNED_LIB"
 
 _lib_singleton: Optional["_Lib"] = None
 _lib_path: Optional[str] = None
 
 
-class LibError(TlsForgeError):
+class LibError(DamnedError):
     """The native library could not be loaded."""
 
 
 def _repo_root() -> Path:
-    # <repo>/python/tlsforge/_ffi.py -> <repo>
+    # <repo>/python/damned/_ffi.py -> <repo>
     return Path(__file__).resolve().parents[2]
 
 
@@ -74,7 +74,7 @@ def _candidate_paths() -> List[Path]:
 def _load_error_message(tried: Sequence[str], errors: Sequence[str]) -> str:
     root = _repo_root()
     lines = [
-        "Could not load the tlsforge native library (libtlsforge.so).",
+        "Could not load the damned native library (libdamned.so).",
         "Searched:",
     ]
     for path in tried:
@@ -89,37 +89,43 @@ def _load_error_message(tried: Sequence[str], errors: Sequence[str]) -> str:
         f"  cd {root} && ./scripts/build.sh",
         "",
         "or manually:",
-        f"  cd {root} && go build -buildmode=c-shared -o dist/libtlsforge.so ./bridge",
+        f"  cd {root} && go build -buildmode=c-shared -o dist/libdamned.so ./bridge",
         "",
-        "If the library lives elsewhere, point TLSFORGE_LIB at it:",
-        "  export TLSFORGE_LIB=/absolute/path/to/libtlsforge.so",
+        "If the library lives elsewhere, point DAMNED_LIB at it:",
+        "  export DAMNED_LIB=/absolute/path/to/libdamned.so",
     ]
     return "\n".join(lines)
 
 
 def _configure(lib: ctypes.CDLL) -> None:
     required = (
-        "tf_version",
-        "tf_last_error",
-        "tf_session_new",
-        "tf_session_free",
-        "tf_session_error",
-        "tf_session_id",
-        "tf_request",
-        "tf_response_status",
-        "tf_response_headers",
-        "tf_response_url",
-        "tf_response_proto",
-        "tf_response_conn",
-        "tf_response_read",
-        "tf_response_error",
-        "tf_response_close",
-        "tf_free_string",
+        "damned_version",
+        "damned_last_error",
+        "damned_session_new",
+        "damned_session_free",
+        "damned_session_error",
+        "damned_session_id",
+        "damned_request",
+        "damned_request_cancel",
+        "damned_upload_new",
+        "damned_upload_write",
+        "damned_upload_close",
+        "damned_upload_fail",
+        "damned_upload_release",
+        "damned_response_status",
+        "damned_response_headers",
+        "damned_response_url",
+        "damned_response_proto",
+        "damned_response_conn",
+        "damned_response_read",
+        "damned_response_error",
+        "damned_response_close",
+        "damned_free_string",
     )
     missing = [name for name in required if not hasattr(lib, name)]
     if missing:
         raise LibError(
-            "libtlsforge.so is missing required symbols: "
+            "libdamned.so is missing required symbols: "
             + ", ".join(missing)
             + ". Rebuild the bridge with ./scripts/build.sh."
         )
@@ -129,22 +135,28 @@ def _configure(lib: ctypes.CDLL) -> None:
     longlong = ctypes.c_longlong
 
     signatures = {
-        "tf_version": ([], void_p),
-        "tf_last_error": ([], void_p),
-        "tf_session_new": ([char_p], void_p),
-        "tf_session_free": ([void_p], None),
-        "tf_session_error": ([void_p], void_p),
-        "tf_session_id": ([void_p], void_p),
-        "tf_request": ([void_p, char_p], void_p),
-        "tf_response_status": ([void_p], ctypes.c_int),
-        "tf_response_headers": ([void_p], void_p),
-        "tf_response_url": ([void_p], void_p),
-        "tf_response_proto": ([void_p], void_p),
-        "tf_response_conn": ([void_p], void_p),
-        "tf_response_read": ([void_p, void_p, longlong], longlong),
-        "tf_response_error": ([void_p], void_p),
-        "tf_response_close": ([void_p], None),
-        "tf_free_string": ([void_p], None),
+        "damned_version": ([], void_p),
+        "damned_last_error": ([], void_p),
+        "damned_session_new": ([char_p], void_p),
+        "damned_session_free": ([void_p], None),
+        "damned_session_error": ([void_p], void_p),
+        "damned_session_id": ([void_p], void_p),
+        "damned_request": ([void_p, char_p], void_p),
+        "damned_request_cancel": ([void_p, char_p], None),
+        "damned_upload_new": ([], void_p),
+        "damned_upload_write": ([void_p, char_p, longlong], longlong),
+        "damned_upload_close": ([void_p], None),
+        "damned_upload_fail": ([void_p, char_p], None),
+        "damned_upload_release": ([void_p], None),
+        "damned_response_status": ([void_p], ctypes.c_int),
+        "damned_response_headers": ([void_p], void_p),
+        "damned_response_url": ([void_p], void_p),
+        "damned_response_proto": ([void_p], void_p),
+        "damned_response_conn": ([void_p], void_p),
+        "damned_response_read": ([void_p, void_p, longlong], longlong),
+        "damned_response_error": ([void_p], void_p),
+        "damned_response_close": ([void_p], None),
+        "damned_free_string": ([void_p], None),
     }
     for name, (argtypes, restype) in signatures.items():
         fn = getattr(lib, name)
@@ -153,10 +165,10 @@ def _configure(lib: ctypes.CDLL) -> None:
 
 
 def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.CDLL:
-    """Load and configure ``libtlsforge.so``.
+    """Load and configure ``libdamned.so``.
 
-    Search order: explicit *path*, ``$TLSFORGE_LIB``, ``<repo>/dist``,
-    ``tlsforge/_lib``, then every directory in ``$LD_LIBRARY_PATH``.
+    Search order: explicit *path*, ``$DAMNED_LIB``, ``<repo>/dist``,
+    ``damned/_lib``, then every directory in ``$LD_LIBRARY_PATH``.
     """
 
     global _lib_path
@@ -202,7 +214,7 @@ def _cstr(lib: ctypes.CDLL, pointer: Optional[int]) -> str:
     try:
         raw = ctypes.cast(pointer, ctypes.c_char_p).value or b""
     finally:
-        lib.tf_free_string(pointer)
+        lib.damned_free_string(pointer)
     return raw.decode("utf-8", "replace")
 
 
@@ -222,46 +234,46 @@ class _Lib:
 
     # -- misc ---------------------------------------------------------
     def version(self) -> str:
-        return _cstr(self.cdll, self.cdll.tf_version())
+        return _cstr(self.cdll, self.cdll.damned_version())
 
     def last_error(self) -> str:
-        """Return ``tf_last_error()`` (JSON string, "" when there is none)."""
+        """Return ``damned_last_error()`` (JSON string, "" when there is none)."""
 
-        return _cstr(self.cdll, self.cdll.tf_last_error())
+        return _cstr(self.cdll, self.cdll.damned_last_error())
 
     # -- sessions -----------------------------------------------------
     def session_new(self, config: Dict[str, Any]) -> int:
         raw = _json.dumps(config, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        handle = self.cdll.tf_session_new(raw)
+        handle = self.cdll.damned_session_new(raw)
         if not handle:
             # Without a session handle the error is only available globally.
             message = self.last_error()
             if not _has_error(message):
                 message = (
-                    '{"kind":"unknown","msg":"tf_session_new returned NULL and '
-                    'tf_last_error() was empty","url":""}'
+                    '{"kind":"unknown","msg":"damned_session_new returned NULL and '
+                    'damned_last_error() was empty","url":""}'
                 )
             raise error_from_payload(message)
         return handle
 
     def session_close(self, handle: int) -> None:
         if handle:
-            self.cdll.tf_session_free(handle)
+            self.cdll.damned_session_free(handle)
 
     def session_error(self, handle: int) -> str:
         if not handle:
             return ""
-        return _cstr(self.cdll, self.cdll.tf_session_error(handle))
+        return _cstr(self.cdll, self.cdll.damned_session_error(handle))
 
     def session_id(self, handle: int) -> str:
         if not handle:
             return ""
-        return _cstr(self.cdll, self.cdll.tf_session_id(handle))
+        return _cstr(self.cdll, self.cdll.damned_session_id(handle))
 
     # -- requests -----------------------------------------------------
     def request(self, handle: int, payload: Dict[str, Any]) -> int:
         raw = _json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        response = self.cdll.tf_request(handle, raw)
+        response = self.cdll.damned_request(handle, raw)
         if not response:
             message = self.session_error(handle)
             if not _has_error(message):
@@ -269,18 +281,64 @@ class _Lib:
             raise error_from_payload(message, url=payload.get("url"))
         return response
 
+    def request_cancel(self, handle: int, cancel_id: str) -> None:
+        if not handle or not cancel_id:
+            return
+        try:
+            self.cdll.damned_request_cancel(handle, cancel_id.encode("utf-8"))
+        except Exception:
+            pass
+
+    # -- streaming upload --------------------------------------------
+    def upload_new(self) -> int:
+        handle = self.cdll.damned_upload_new()
+        if not handle:
+            message = self.last_error()
+            if not _has_error(message):
+                message = (
+                    '{"kind":"unknown","msg":"damned_upload_new returned NULL",'
+                    '"url":""}'
+                )
+            raise error_from_payload(message)
+        return int(handle)
+
+    def upload_write(self, handle: int, chunk: bytes) -> None:
+        if not chunk:
+            return
+        written = int(self.cdll.damned_upload_write(handle, chunk, len(chunk)))
+        if written != len(chunk):
+            message = self.last_error()
+            if not _has_error(message):
+                message = (
+                    '{"kind":"unknown","msg":"upload was aborted",'
+                    '"url":""}'
+                )
+            raise error_from_payload(message)
+
+    def upload_close(self, handle: int) -> None:
+        if handle:
+            self.cdll.damned_upload_close(handle)
+
+    def upload_fail(self, handle: int, message: str) -> None:
+        if handle:
+            self.cdll.damned_upload_fail(handle, str(message or "upload aborted").encode("utf-8"))
+
+    def upload_release(self, handle: int) -> None:
+        if handle:
+            self.cdll.damned_upload_release(handle)
+
     # -- responses ----------------------------------------------------
     def response_status(self, handle: int) -> int:
-        return int(self.cdll.tf_response_status(handle))
+        return int(self.cdll.damned_response_status(handle))
 
     def response_headers(self, handle: int) -> List[Tuple[str, str]]:
-        raw = _cstr(self.cdll, self.cdll.tf_response_headers(handle))
+        raw = _cstr(self.cdll, self.cdll.damned_response_headers(handle))
         if not raw:
             return []
         try:
             parsed = _json.loads(raw)
         except ValueError as exc:
-            raise TlsForgeError(f"invalid response headers JSON from libtlsforge: {exc}") from exc
+            raise DamnedError(f"invalid response headers JSON from libdamned: {exc}") from exc
         pairs: List[Tuple[str, str]] = []
         if isinstance(parsed, list):
             for item in parsed:
@@ -289,13 +347,13 @@ class _Lib:
         return pairs
 
     def response_url(self, handle: int) -> str:
-        return _cstr(self.cdll, self.cdll.tf_response_url(handle))
+        return _cstr(self.cdll, self.cdll.damned_response_url(handle))
 
     def response_proto(self, handle: int) -> str:
-        return _cstr(self.cdll, self.cdll.tf_response_proto(handle))
+        return _cstr(self.cdll, self.cdll.damned_response_proto(handle))
 
     def response_conn(self, handle: int) -> Dict[str, Any]:
-        raw = _cstr(self.cdll, self.cdll.tf_response_conn(handle))
+        raw = _cstr(self.cdll, self.cdll.damned_response_conn(handle))
         if not raw:
             return {}
         try:
@@ -308,7 +366,7 @@ class _Lib:
         if size <= 0:
             raise ValueError("size must be greater than zero")
         buffer = ctypes.create_string_buffer(size)
-        read = self.cdll.tf_response_read(
+        read = self.cdll.damned_response_read(
             handle, ctypes.cast(buffer, ctypes.c_void_p), size
         )
         if read < 0:
@@ -321,11 +379,11 @@ class _Lib:
         return buffer.raw[:read]
 
     def response_error(self, handle: int) -> str:
-        return _cstr(self.cdll, self.cdll.tf_response_error(handle))
+        return _cstr(self.cdll, self.cdll.damned_response_error(handle))
 
     def response_close(self, handle: int) -> None:
         if handle:
-            self.cdll.tf_response_close(handle)
+            self.cdll.damned_response_close(handle)
 
 
 def get_lib() -> _Lib:

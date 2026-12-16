@@ -1,33 +1,35 @@
-# tlsforge (Python)
+# D4MN3D (Python)
+
+El proyecto es **D4MN3D**; el paquete se importa como `damned`.
 
 Cliente HTTP con **impersonación de navegador real**: ClientHello (JA3/JA4),
 fingerprint HTTP/2, HTTP/3 (QUIC) y orden de cabeceras. La API es deliberadamente parecida a
 `requests` / `curl_cffi`; el paquete es Python puro (stdlib + `ctypes`) y el
-motor vive en `libtlsforge.so`.
+motor vive en `libdamned.so`.
 
 ## Instalación
 
 El paquete necesita la biblioteca nativa. Compílala desde la raíz del repo:
 
 ```bash
-./scripts/build.sh          # genera dist/libtlsforge.so
+./scripts/build.sh          # genera dist/libdamned.so
 pip install -e python       # o: pip install python/
 ```
 
-`tlsforge` busca `libtlsforge.so` en este orden:
+El paquete busca `libdamned.so` en este orden:
 
-1. `$TLSFORGE_LIB` (archivo o directorio).
-2. `<repo>/dist/libtlsforge.so`.
-3. `python/tlsforge/_lib/libtlsforge.so`.
+1. `$DAMNED_LIB` (archivo o directorio).
+2. `<repo>/dist/libdamned.so`.
+3. `python/damned/_lib/libdamned.so`.
 4. Cada directorio de `$LD_LIBRARY_PATH`.
 
 Si no la encuentra, el error explica cómo compilarla. También puedes copiarla a
-`python/tlsforge/_lib/` para empaquetarla como *package data*.
+`python/damned/_lib/` para empaquetarla como *package data*.
 
 ## Uso rápido
 
 ```python
-from tlsforge import Session
+from damned import Session
 
 with Session(impersonate="chrome_155", timeout=30) as s:
     r = s.get("https://tls.peet.ws/api/all")
@@ -60,7 +62,7 @@ s.close()
 - `data=` con dict / lista de pares se envía como
   `application/x-www-form-urlencoded`; `bytes` y `str` van tal cual.
 - Las cookies se guardan por sesión en un jar con reglas de navegador
-  (`tlsforge/cookies.py`): domain/path, `Secure`, `Expires`/`Max-Age`,
+  (`damned/cookies.py`): domain/path, `Secure`, `Expires`/`Max-Age`,
   `__Host-`/`__Secure-`, sufijos públicos, orden de envío como Chromium.
   `session.cookies` es dict-like (`set`, `get`, `get_dict`, `update`,
   `delete`, `clear`, `to_list`). `session.save_cookies("cookies.txt")` y
@@ -97,7 +99,18 @@ print(r.cookies)      # cookies que puso esta respuesta
 
 - `files=` construye `multipart/form-data` (dict o lista de pares; valor
   `(nombre, datos[, content-type])`, un fichero abierto o `bytes`). Si no das
-  content-type, se adivina por la extensión.
+  content-type, se adivina por la extensión. Los ficheros se leen en trozos de
+  64 KiB y viajan por una tubería nativa: no se cargan en memoria. Las fuentes
+  seekable se rebobinan por intento (redirect 307/308 o llamada repetida); una
+  fuente no seekable no se puede repetir y da `DamnedError` en vez de enviar
+  bytes truncados.
+- `timeout=` acepta un número (segundos) o `(connect, read)`. El connect cubre
+  DNS/TCP/proxy/TLS (y el handshake QUIC); `read` es un timeout de inactividad:
+  se reinicia con cada trozo de subida y con cada lectura del cuerpo. Una
+  descarga o subida lenta pero activa no expira.
+- `cancel_event=` (un `threading.Event`) aborta una petición en curso, incluso
+  bloqueada esperando cabeceras o leyendo el cuerpo, y lanza
+  `DamnedCancelled`; `AsyncSession` hace lo mismo al cancelar la tarea asyncio.
 - `auth=(user, pass)` o `auth="user:pass"` → `Authorization: Basic ...`.
 - `cookies=` añade cookies solo a esa petición; si una tiene el mismo nombre
   que una del jar, la de la petición gana. Una cabecera `cookie` explícita
@@ -107,7 +120,7 @@ print(r.cookies)      # cookies que puso esta respuesta
 - Las redirecciones se siguen en Python (301/302/303/307/308, con el cambio de
   método que hace un navegador), así `history` y `elapsed` son exactos. Las
   cookies que llegan en un salto (`Set-Cookie` con 302) se instalan antes del
-  siguiente. Un salto `https -> http` se rechaza con `TlsForgeRedirectError`, y
+  siguiente. Un salto `https -> http` se rechaza con `DamnedRedirectError`, y
   al cambiar de host se descartan `authorization` y `cookie` manuales.
 - `max_redirects=` limita la cadena (10 por defecto).
 - `default_headers=False` no envía las cabeceras del perfil: mandas solo las tuyas.
@@ -115,7 +128,7 @@ print(r.cookies)      # cookies que puso esta respuesta
 ### Estilo curl_cffi
 
 ```python
-from tlsforge import requests
+from damned import requests
 
 r = requests.get("https://tls.peet.ws/api/all", impersonate="chrome")
 print(r.json()["tls"]["ja3_hash"])
@@ -148,7 +161,7 @@ HTTP/2/1.1 sin filtrar UDP directo.
 
 ```python
 import asyncio
-from tlsforge import AsyncSession
+from damned import AsyncSession
 
 async def main():
     async with AsyncSession(impersonate="safari_27_0") as s:
@@ -158,8 +171,9 @@ async def main():
 asyncio.run(main())
 ```
 
-`AsyncSession` usa `asyncio.to_thread` sobre la ABI bloqueante y comparte
-cabeceras y cookies con su `Session` interna.
+`AsyncSession` ejecuta la ABI bloqueante en `loop.run_in_executor` y comparte
+cabeceras y cookies con su `Session` interna. Cancelar la tarea asyncio cancela
+también la petición nativa y cualquier lectura de cuerpo en curso.
 
 ### Autodiagnóstico
 
@@ -171,7 +185,7 @@ with Session(impersonate="chrome_155") as s:
     print(diag.to_dict())
 ```
 
-Usa los baselines incluidos en `tlsforge/_data/baselines/`; puedes pasar otro
+Usa los baselines incluidos en `damned/_data/baselines/`; puedes pasar otro
 con `baseline=` (dict o ruta JSON) y otra URL con `url=`. En Chromium el JA3 se
 marca `SKIP` porque el orden de extensiones varía por conexión; JA4 y el resto
 sí se comparan. `Diagnosis.differences` / `.critical_differences` devuelven las
@@ -180,9 +194,9 @@ filas con `status`, `level`, `path`, `label`, `baseline`, `actual` y `note`.
 ### Errores
 
 ```python
-from tlsforge import (
-    TlsForgeError, TlsForgeTimeout, TlsForgeConnectError,
-    TlsForgeTLSError, TlsForgeProxyError, TlsForgeRedirectError, HTTPError,
+from damned import (
+    DamnedError, DamnedTimeout, DamnedConnectError, DamnedCancelled,
+    DamnedTLSError, DamnedProxyError, DamnedRedirectError, HTTPError,
 )
 
 try:
@@ -190,7 +204,7 @@ try:
     r.raise_for_status()
 except HTTPError as exc:
     print(exc.response.status_code)
-except TlsForgeTimeout:
+except DamnedTimeout:
     ...
 ```
 
@@ -202,12 +216,12 @@ como atributos.
 
 ## Retos JS (Cloudflare y compañía)
 
-`tlsforge` pasa la inspección de fingerprint, pero un interstitial
+D4MN3D pasa la inspección de fingerprint, pero un interstitial
 `403 just a moment` o un Turnstile exige ejecutar JavaScript: eso no lo resuelve
 ningún cliente HTTP. Para eso existe el hook `solver=`:
 
 ```python
-from tlsforge import Session
+from damned import Session
 
 def solver(challenge):
     print("reto:", challenge.kind, challenge.status_code, challenge.url)
@@ -233,13 +247,18 @@ python -m pytest tests -q
 ```
 
 Los tests usan un `.so` falso (`tests/mocklib.c`) que implementa las funciones
-`tf_*`, así que no hace falta compilar el motor Go para probar la capa Python.
+`damned_*`, así que no hace falta compilar el motor Go para probar la capa Python.
 
 ## Limitaciones (v1)
 
 - Linux x86_64 (fuente portable; cada plataforma necesita su `.so`).
-- HTTP/3 requiere un servidor/proxy con QUIC; sobre proxies TCP-only se usa HTTP/2/1.1.
-- Multipart y cuerpos se arman en memoria; sin streaming de subida.
-- Sin rotación de proxies integrada (un proxy por sesión o por petición).
+- HTTP/3 requiere un servidor/proxy con QUIC; sobre proxies TCP-only se usa
+  HTTP/2/1.1. HTTP/3 real sobre proxies `http://`/`https://` necesita
+  MASQUE/CONNECT-UDP o un relay UDP-sobre-TCP (pendiente).
+- Los cuerpos `data=`/`content=` en memoria no hacen streaming; `files=` sí.
+  Una fuente no seekable no se puede reproducir en redirects 307/308 ni en
+  reintentos.
+- La rotación de proxies es round-robin; no hay health-check ni reintento
+  automático al siguiente proxy.
 - El hook de solver no incluye ningún solver: se lo conectas tú.
 - El paquete no está en PyPI; se instala desde el repo tras compilar el `.so`.

@@ -1,4 +1,4 @@
-# tlsforge — especificación
+# D4MN3D — especificación
 
 Librería de cliente HTTP con **impersonación de navegador real** (TLS + HTTP/2 + orden de cabeceras),
 pensada para pasar Cloudflare / Akamai / DataDome / PerimeterX sin ser detectada.
@@ -12,7 +12,7 @@ API en Python inspirada en `requests` / `curl_cffi`.
 | Puente | **c-shared** (`go build -buildmode=c-shared`) con ABI C plana | Sin C++ ni toolchain raro. Un `.so` por plataforma. |
 | Consumo desde Python | **ctypes** (stdlib) | Cero dependencias de build para el usuario. |
 | API Python | `Session` / `AsyncSession` estilo `requests`, `impersonate="chrome_155"` | Familiar y compatible mentalmente con `curl_cffi`. |
-| Async | hilos (`asyncio.to_thread`) sobre la ABI bloqueante | Simple, correcto, suficiente. |
+| Async | `loop.run_in_executor` sobre la ABI bloqueante | Simple, correcto y cancelable. |
 | Plataforma | Linux x86_64 primero; macOS/Windows después | Es donde estamos. |
 
 ### No-objetivos de la v1
@@ -24,9 +24,9 @@ API en Python inspirada en `requests` / `curl_cffi`.
 ## Capas
 
 ```
-python/tlsforge/          API pública (ctypes -> .so)
+python/damned/          API pública (ctypes -> .so)
         │
-   libtlsforge.so         ABI C: tf_session_new / tf_request / tf_response_read ...
+   libdamned.so         ABI C: damned_session_new / damned_request / damned_response_read ...
         │
 bridge/                   package main, //export, traducción JSON <-> Go
         │
@@ -67,7 +67,7 @@ Cada perfil define, **de forma coherente entre sí**:
 4. Orden de cabeceras por defecto (`HeaderOrder`) y valores por defecto de `user-agent`, `sec-ch-ua`, `accept`, etc.
 5. Si el perfil es HTTP/1.1-only (okhttp puede ir en h2; configurable).
 
-## Qué hará a tlsforge mejor que curl_cffi / primp
+## Qué hará a D4MN3D mejor que curl_cffi / primp
 
 1. **HTTP/2 exacto, no aproximado.** SETTINGS y su orden, WINDOW_UPDATE, PRIORITY,
    orden de pseudo-cabeceras y tabla HPACK por perfil. Es el fallo más común de
@@ -105,13 +105,15 @@ Cada perfil define, **de forma coherente entre sí**:
   `SKIP` en Chromium, GREASE normalizado); cookies persistentes en
   `cookies.txt`; `verify=<ruta CA>` también en HTTP/2; `impersonate=` por
   petición; coherencia de cabeceras por salto de redirección.
-- **F2 (en curso):** HTTP/3/QUIC con parámetros de transporte por perfil ya
+- **F2 (casi cerrada):** HTTP/3/QUIC con parámetros de transporte por perfil
   implementado (Chrome 155 / Firefox 144-155 capturados; Safari conservador;
   fallback H2/H1 y solo HTTPS estricto; proxy SOCKS5 UDP ASSOCIATE con rechazo
-  explícito de UDP directo). Quedan proxies con rotación, multipart por
-  streaming, timeouts finos y cancelación. (Multipart en memoria, reintentos,
-  `auth`, redirecciones con `history`, cookies persistentes y la fachada estilo
-  curl_cffi ya están hechos.)
+  explícito de UDP directo). También están hechos el multipart por streaming,
+  los timeouts finos (connect separado, inactividad de cabeceras y timeout
+  ocioso por lectura), la cancelación (`cancel_event`/tareas async) y la
+  rotación round-robin de proxies. Queda MASQUE/CONNECT-UDP (o un relay
+  UDP-sobre-TCP) para HTTP/3 real sobre proxies `http://`/`https://`, y
+  health-check/reintento de proxy.
 - **F3 (en curso):** CI (`.github/workflows/ci.yml`), documentación pública,
   empaquetado (wheels manylinux) y build reproducible del `.so` por plataforma.
 

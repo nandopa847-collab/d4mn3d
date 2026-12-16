@@ -203,7 +203,10 @@ func (d *h3Dialer) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cf
 	}
 
 	dialCfg := *cfg
-	if dialCfg.HandshakeIdleTimeout <= 0 {
+	connectTimeout := connectTimeoutFrom(ctx, s.connectTimeout)
+	if connectTimeout > 0 {
+		dialCfg.HandshakeIdleTimeout = connectTimeout
+	} else if dialCfg.HandshakeIdleTimeout <= 0 {
 		dialCfg.HandshakeIdleTimeout = s.connectTimeout
 	}
 	conn, err := tr.Dial(ctx, target, tlsCfg, &dialCfg)

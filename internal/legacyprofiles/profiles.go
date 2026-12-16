@@ -2,7 +2,7 @@ package profiles
 
 import (
 	"github.com/bogdanfinn/fhttp/http2"
-	"tlsforge/internal/legacyprofiles/trust_anchors"
+	"damned/internal/legacyprofiles/trust_anchors"
 	tls "github.com/bogdanfinn/utls"
 )
 

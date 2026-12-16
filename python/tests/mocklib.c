@@ -1,13 +1,13 @@
 /*
- * mocklib.c — fake libtlsforge for the Python test suite.
+ * mocklib.c — fake libdamned for the Python test suite.
  *
- * Implements the 16 functions of CONTRACTS.md §2 with fixed, deterministic
+ * Implements the damned_* functions of CONTRACTS.md §2 with fixed, deterministic
  * responses.  It is NOT the real engine; it only exercises the ctypes layer.
  *
  * Behavior:
- *   - tf_session_new: returns a handle unless config contains "fail_session";
- *     on failure it sets tf_last_error() to a JSON payload.
- *   - tf_request: NULL + session error when the request JSON contains one of
+ *   - damned_session_new: returns a handle unless config contains "fail_session";
+ *     on failure it sets damned_last_error() to a JSON payload.
+ *   - damned_request: NULL + session error when the request JSON contains one of
  *     "mock-timeout", "mock-connect", "mock-tls", "mock-proxy",
  *     "mock-redirect", "mock-invalid-url" or "mock-read".
  *   - Error strings (session_error, response_error, last_error) are JSON
@@ -144,15 +144,15 @@ static char *json_get_string(const char *json, const char *key) {
     return out;
 }
 
-char *tf_version(void) {
+char *damned_version(void) {
     return mock_strdup("0.1.0-mock");
 }
 
-char *tf_last_error(void) {
+char *damned_last_error(void) {
     return mock_strdup(g_last_error ? g_last_error : "");
 }
 
-void *tf_session_new(const char *config_json) {
+void *damned_session_new(const char *config_json) {
     if (config_json && strstr(config_json, "fail_session")) {
         mock_raise(NULL, "tls", "mock session creation failed");
         return NULL;
@@ -166,7 +166,7 @@ void *tf_session_new(const char *config_json) {
     return session;
 }
 
-void tf_session_free(void *handle) {
+void damned_session_free(void *handle) {
     MockSession *session = (MockSession *)handle;
     if (!session) {
         return;
@@ -176,7 +176,7 @@ void tf_session_free(void *handle) {
     free(session);
 }
 
-char *tf_session_error(void *handle) {
+char *damned_session_error(void *handle) {
     MockSession *session = (MockSession *)handle;
     if (!session) {
         return mock_strdup("");
@@ -184,7 +184,7 @@ char *tf_session_error(void *handle) {
     return mock_strdup(session->error);
 }
 
-char *tf_session_id(void *handle) {
+char *damned_session_id(void *handle) {
     MockSession *session = (MockSession *)handle;
     if (!session) {
         return mock_strdup("");
@@ -192,7 +192,7 @@ char *tf_session_id(void *handle) {
     return mock_strdup(session->id);
 }
 
-void *tf_request(void *handle, const char *request_json) {
+void *damned_request(void *handle, const char *request_json) {
     MockSession *session = (MockSession *)handle;
     if (!session) {
         return NULL;
@@ -260,12 +260,12 @@ void *tf_request(void *handle, const char *request_json) {
     return response;
 }
 
-int tf_response_status(void *handle) {
+int damned_response_status(void *handle) {
     MockResponse *response = (MockResponse *)handle;
     return response ? response->status : 0;
 }
 
-char *tf_response_headers(void *handle) {
+char *damned_response_headers(void *handle) {
     MockResponse *response = (MockResponse *)handle;
     const char *content_type =
         (response && response->is_echo) ? "application/json; charset=utf-8"
@@ -280,7 +280,7 @@ char *tf_response_headers(void *handle) {
     return mock_strdup(buffer);
 }
 
-char *tf_response_url(void *handle) {
+char *damned_response_url(void *handle) {
     MockResponse *response = (MockResponse *)handle;
     if (!response || !response->url) {
         return mock_strdup("");
@@ -288,12 +288,12 @@ char *tf_response_url(void *handle) {
     return mock_strdup(response->url);
 }
 
-char *tf_response_proto(void *handle) {
+char *damned_response_proto(void *handle) {
     (void)handle;
     return mock_strdup("HTTP/2.0");
 }
 
-char *tf_response_conn(void *handle) {
+char *damned_response_conn(void *handle) {
     (void)handle;
     return mock_strdup(
         "{\"tls_version\":\"TLS 1.3\","
@@ -303,7 +303,7 @@ char *tf_response_conn(void *handle) {
         "\"ja3\":\"771,4865-4866-4867,0-23-65281-10-11-35-16-5-51,29-23-24,0\"}");
 }
 
-long long tf_response_read(void *handle, char *buffer, long long capacity) {
+long long damned_response_read(void *handle, char *buffer, long long capacity) {
     MockResponse *response = (MockResponse *)handle;
     if (!response) {
         return -1;
@@ -325,7 +325,7 @@ long long tf_response_read(void *handle, char *buffer, long long capacity) {
     return count;
 }
 
-char *tf_response_error(void *handle) {
+char *damned_response_error(void *handle) {
     MockResponse *response = (MockResponse *)handle;
     if (!response) {
         return mock_strdup("");
@@ -333,7 +333,7 @@ char *tf_response_error(void *handle) {
     return mock_strdup(response->error);
 }
 
-void tf_response_close(void *handle) {
+void damned_response_close(void *handle) {
     MockResponse *response = (MockResponse *)handle;
     if (!response) {
         return;
@@ -344,6 +344,71 @@ void tf_response_close(void *handle) {
     free(response);
 }
 
-void tf_free_string(char *pointer) {
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+    int closed;
+} MockUpload;
+
+void *damned_upload_new(void) {
+    MockUpload *upload = (MockUpload *)calloc(1, sizeof(MockUpload));
+    return upload;
+}
+
+long long damned_upload_write(void *handle, const char *buffer, long long length) {
+    MockUpload *upload = (MockUpload *)handle;
+    if (!upload || upload->closed || !buffer || length < 0) {
+        return -1;
+    }
+    if (length == 0) {
+        return 0;
+    }
+    size_t needed = upload->len + (size_t)length;
+    if (needed > upload->cap) {
+        size_t cap = upload->cap ? upload->cap : 256;
+        while (cap < needed) {
+            cap *= 2;
+        }
+        char *grown = (char *)realloc(upload->data, cap);
+        if (!grown) {
+            return -1;
+        }
+        upload->data = grown;
+        upload->cap = cap;
+    }
+    memcpy(upload->data + upload->len, buffer, (size_t)length);
+    upload->len += (size_t)length;
+    return length;
+}
+
+void damned_upload_close(void *handle) {
+    MockUpload *upload = (MockUpload *)handle;
+    if (!upload) {
+        return;
+    }
+    upload->closed = 1;
+}
+
+void damned_upload_fail(void *handle, const char *message) {
+    (void)message;
+    damned_upload_close(handle);
+}
+
+void damned_upload_release(void *handle) {
+    MockUpload *upload = (MockUpload *)handle;
+    if (!upload) {
+        return;
+    }
+    free(upload->data);
+    free(upload);
+}
+
+void damned_request_cancel(void *handle, const char *cancel_id) {
+    (void)handle;
+    (void)cancel_id;
+}
+
+void damned_free_string(char *pointer) {
     free(pointer);
 }

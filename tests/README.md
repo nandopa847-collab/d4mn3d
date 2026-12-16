@@ -1,6 +1,6 @@
 # Verificación de fingerprints
 
-Este directorio comprueba que `tlsforge` se parece **de verdad** a un navegador:
+Este directorio comprueba que D4MN3D se parece **de verdad** a un navegador:
 no solo el `User-Agent`, también el ClientHello (JA3/JA4), el ALPN y el
 fingerprint HTTP/2 (SETTINGS y su orden, WINDOW_UPDATE, PRIORITY, orden de
 pseudo-cabeceras y de cabeceras).
@@ -18,18 +18,18 @@ tests/
   conftest.py               deja importables echo_server y fingerprint_core
   pytest.ini                registra el marker `network`
 scripts/
-  fingerprint_core.py       wrapper de compatibilidad sobre tlsforge.diagnose
+  fingerprint_core.py       wrapper de compatibilidad sobre damned.diagnose
   fingerprint_report.py     CLI: generar baseline / comparar
   cloudflare_check.py       CLI: probar endpoints con challenge
-python/tlsforge/diagnose.py parser de peet.ws, normalización, comparación y reglas por perfil
+python/damned/diagnose.py parser de peet.ws, normalización, comparación y reglas por perfil
 ```
 
 ## Requisitos
 
 - Python 3.9+ (probado con 3.12).
-- Para los tests de red: el paquete `tlsforge` importable y `dist/libtlsforge.so`
-  construido (o `TLSFORGE_LIB` apuntando al `.so`).
-- Los tests locales (`test_echo.py`, normalización) **no** necesitan `tlsforge`
+- Para los tests de red: el paquete `damned` importable y `dist/libdamned.so`
+  construido (o `DAMNED_LIB` apuntando al `.so`).
+- Los tests locales (`test_echo.py`, normalización) **no** necesitan `damned`
   ni red.
 
 Los scripts añaden `<repo>/python` a `sys.path` automáticamente, así que también
@@ -64,7 +64,7 @@ for p in chrome_155 chrome_152 chrome_154 chrome_131 chrome_133 chrome_120 \
   python scripts/fingerprint_report.py --profile "$p" \
       --out "tests/baselines/$p.json"
 done
-# y copia los cambios a python/tlsforge/_data/baselines/ (los usa Session.diagnose)
+# y copia los cambios a python/damned/_data/baselines/ (los usa Session.diagnose)
 ```
 
 > Un baseline generado con un cliente roto congela el error. Los perfiles
@@ -93,7 +93,7 @@ Códigos de salida, útiles en CI:
 |---|---|
 | 0 | todo OK, o baseline generado |
 | 1 | hay `DIFF` en algún campo **crítico** |
-| 2 | falta `tlsforge`, error de red o respuesta con formato inesperado |
+| 2 | falta `damned`, error de red o respuesta con formato inesperado |
 
 Campos críticos: `ja3_hash`, `ja4`, `tls_version`, `alpn`, `settings_ids`,
 `window_update`, `priority`, `pseudo_order` (en Chrome/Edge/Opera/Brave
@@ -125,7 +125,16 @@ el campo no aplica o no está en el baseline.
 
 Los tests locales arrancan `echo_server.py` en un puerto efímero y verifican
 método, path, query, cuerpo (incluido chunked y binario) y el **orden** de las
-cabeceras.
+cabeceras. `test_client_local.py` cubre además:
+
+- multipart por streaming de 512 KiB con fuente no seekable;
+- replay de una fuente seekable tras 307 y error explícito con una no seekable;
+- error de la fuente de subida propagado al llamador;
+- timeout de cabeceras, timeout de cuerpo y semántica de inactividad (una
+  descarga que gotea no expira);
+- timeout de CONNECT contra un proxy que no responde;
+- `cancel_event` sincrónico con cabeceras, cuerpo y subida bloqueada;
+- cancelación de una tarea `AsyncSession`.
 
 ## Interpretar un DIFF
 
@@ -190,15 +199,15 @@ curl -s https://tls.peet.ws/api/all | python -m json.tool | less
 y ajusta solo `normalize_peet()` en `scripts/fingerprint_core.py`. Después
 regenera los baselines y actualiza `tests/fixtures/peet_all_example.json`.
 
-## Sin `tlsforge`
+## Sin `damned`
 
 Los tests de red se saltan y los scripts salen con código 2 explicando cómo
 instalarlo. Nunca verás un traceback por ese motivo:
 
 ```
 $ python scripts/fingerprint_report.py --profile chrome_155 --out /tmp/x.json
-error: la peticion fallo (LibError): Could not load the tlsforge native library (libtlsforge.so).
-tlsforge no está listo para usarse (falta el paquete o la libreria nativa).
+error: la peticion fallo (LibError): Could not load the damned native library (libdamned.so).
+damned no está listo para usarse (falta el paquete o la libreria nativa).
   1) compila la libreria:  ./scripts/build.sh
   ...
 ```

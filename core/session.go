@@ -18,7 +18,7 @@ import (
 	utls "github.com/bogdanfinn/utls"
 )
 
-// SessionConfig is the JSON payload of tf_session_new (CONTRACTS.md §4).
+// SessionConfig is the JSON payload of damned_session_new (CONTRACTS.md §4).
 type SessionConfig struct {
 	Profile          string      `json:"profile"`
 	Proxy            string      `json:"proxy"`
@@ -40,16 +40,24 @@ type SessionConfig struct {
 
 // Request is one HTTP call (CONTRACTS.md §1).
 type Request struct {
-	Method         string      `json:"method"`
-	URL            string      `json:"url"`
-	Headers        [][2]string `json:"headers"`
-	BodyB64        string      `json:"body_b64"`
-	TimeoutMS      int         `json:"timeout_ms"`
-	AllowRedirects *bool       `json:"allow_redirects"`
-	MaxRedirects   int         `json:"max_redirects"`
-	Proxy          string      `json:"proxy"`
-	HTTPVersion    string      `json:"http_version"`
-	Stream         bool        `json:"stream"`
+	Method           string      `json:"method"`
+	URL              string      `json:"url"`
+	Headers          [][2]string `json:"headers"`
+	BodyB64          string      `json:"body_b64"`
+	TimeoutMS        int         `json:"timeout_ms"`
+	ConnectTimeoutMS int         `json:"connect_timeout_ms"`
+	AllowRedirects   *bool       `json:"allow_redirects"`
+	MaxRedirects     int         `json:"max_redirects"`
+	Proxy            string      `json:"proxy"`
+	HTTPVersion      string      `json:"http_version"`
+	Stream           bool        `json:"stream"`
+	// CancelID lets the bridge cancel this request from another thread.
+	CancelID string `json:"cancel_id"`
+	// ContentLength is set when BodyStream is a streaming upload. Zero means
+	// the length is unknown and the transport sends it chunked.
+	ContentLength int64 `json:"content_length"`
+	// BodyStream is an upload pipe installed by the bridge (never JSON).
+	BodyStream io.ReadCloser `json:"-"`
 	// OmitHeaders suppresses profile default headers for this request (for
 	// example sec-fetch-user after a redirect). User-supplied headers with the
 	// same name still win.
@@ -148,6 +156,9 @@ func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 		if err == nil {
 			return resp, nil
 		}
+		if req.Body != nil && req.GetBody == nil {
+			return nil, err
+		}
 		if req.GetBody != nil {
 			if rc, gerr := req.GetBody(); gerr == nil {
 				req.Body = rc
@@ -163,7 +174,11 @@ func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 	if err == nil {
 		return resp, nil
 	}
-	// Server spoke HTTP/1.1 (or h2 failed before sending): retry on h1.
+	// Server spoke HTTP/1.1 (or h2 failed before sending): retry on h1 only
+	// when the body can be replayed; a streaming upload may have been read.
+	if req.Body != nil && req.GetBody == nil {
+		return nil, err
+	}
 	if req.GetBody != nil {
 		if rc, gerr := req.GetBody(); gerr == nil {
 			req.Body = rc
@@ -345,8 +360,7 @@ func (s *Session) buildTransports() error {
 
 	h2 := &fhttp2.Transport{
 		DialTLS: func(network, addr string, _ *utls.Config) (net.Conn, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), s.connectTimeout+15*time.Second)
-			defer cancel()
+			ctx := withConnectTimeout(context.Background(), s.connectTimeout)
 			return s.dialTLS(ctx, network, addr)
 		},
 		TLSClientConfig:    utlsCfg,

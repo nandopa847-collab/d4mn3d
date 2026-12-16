@@ -1,9 +1,9 @@
 """curl_cffi-style module API.
 
-``from tlsforge import requests`` gives the same shape people already use with
+``from damned import requests`` gives the same shape people already use with
 ``curl_cffi`` and ``requests``: one-shot helpers plus the ``Session`` class.
 
-    from tlsforge import requests
+    from damned import requests
 
     r = requests.get("https://tls.peet.ws/api/all", impersonate="chrome")
     print(r.json()["tls"]["ja3_hash"])

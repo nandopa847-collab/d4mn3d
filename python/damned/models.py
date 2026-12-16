@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 from .cookies import parse_set_cookie
-from .exceptions import HTTPError, TlsForgeError
+from .exceptions import HTTPError, DamnedError
 
 __all__ = ["CaseInsensitiveHeaders", "Response"]
 
@@ -131,6 +131,7 @@ class Response:
         elapsed: Any = None,
         _lib: Any = None,
         _handle: Optional[int] = None,
+        _on_close: Any = None,
     ) -> None:
         self.status_code = int(status_code)
         self.raw_headers: List[Tuple[str, str]] = [
@@ -149,6 +150,7 @@ class Response:
         self._handle = _handle
         self._content: Optional[bytes] = content
         self._closed = _handle is None
+        self._on_close = _on_close
 
     # -- body ---------------------------------------------------------
     @property
@@ -250,6 +252,9 @@ class Response:
             handle, self._handle = self._handle, None
             self._lib.response_close(handle)
         self._closed = True
+        callback, self._on_close = self._on_close, None
+        if callback is not None:
+            callback()
 
     # -- status -------------------------------------------------------
     @property

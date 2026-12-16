@@ -1,4 +1,4 @@
-"""Exception hierarchy for :mod:`tlsforge`.
+"""Exception hierarchy for :mod:`damned`.
 
 The native ABI reports errors as JSON
 ``{"kind": "...", "msg": "...", "url": "..."}`` (see ``CONTRACTS.md`` §2).
@@ -14,12 +14,13 @@ import re
 from typing import NamedTuple, Optional
 
 __all__ = [
-    "TlsForgeError",
-    "TlsForgeTimeout",
-    "TlsForgeConnectError",
-    "TlsForgeTLSError",
-    "TlsForgeProxyError",
-    "TlsForgeRedirectError",
+    "DamnedError",
+    "DamnedTimeout",
+    "DamnedConnectError",
+    "DamnedTLSError",
+    "DamnedProxyError",
+    "DamnedRedirectError",
+    "DamnedCancelled",
     "HTTPError",
     "ErrorPayload",
     "parse_error",
@@ -28,8 +29,8 @@ __all__ = [
 ]
 
 
-class TlsForgeError(Exception):
-    """Base class for every error raised by tlsforge."""
+class DamnedError(Exception):
+    """Base class for every error raised by damned."""
 
     def __init__(
         self,
@@ -47,28 +48,32 @@ class TlsForgeError(Exception):
         return self.message
 
 
-class TlsForgeTimeout(TlsForgeError):
+class DamnedTimeout(DamnedError):
     """The request timed out."""
 
 
-class TlsForgeConnectError(TlsForgeError):
+class DamnedConnectError(DamnedError):
     """Could not establish a connection (DNS, refused, reset, ...)."""
 
 
-class TlsForgeTLSError(TlsForgeError):
+class DamnedTLSError(DamnedError):
     """TLS handshake / certificate failure."""
 
 
-class TlsForgeProxyError(TlsForgeError):
+class DamnedProxyError(DamnedError):
     """The proxy could not be reached or rejected the tunnel."""
 
 
-class TlsForgeRedirectError(TlsForgeError):
+class DamnedRedirectError(DamnedError):
     """Too many redirects (or a forbidden redirect)."""
 
 
-class HTTPError(TlsForgeError):
-    """Raised by :meth:`tlsforge.Response.raise_for_status`."""
+class DamnedCancelled(DamnedError):
+    """The request was cancelled by the caller."""
+
+
+class HTTPError(DamnedError):
+    """Raised by :meth:`damned.Response.raise_for_status`."""
 
     def __init__(
         self,
@@ -92,18 +97,20 @@ _KNOWN_KINDS = (
     "proxy",
     "invalid_url",
     "read",
+    "cancelled",
     "unknown",
 )
 
 _KIND_TO_EXC = {
-    "timeout": TlsForgeTimeout,
-    "connect": TlsForgeConnectError,
-    "tls": TlsForgeTLSError,
-    "proxy": TlsForgeProxyError,
-    "too_many_redirects": TlsForgeRedirectError,
-    "invalid_url": TlsForgeError,
-    "read": TlsForgeError,
-    "unknown": TlsForgeError,
+    "timeout": DamnedTimeout,
+    "connect": DamnedConnectError,
+    "tls": DamnedTLSError,
+    "proxy": DamnedProxyError,
+    "too_many_redirects": DamnedRedirectError,
+    "invalid_url": DamnedError,
+    "read": DamnedError,
+    "cancelled": DamnedCancelled,
+    "unknown": DamnedError,
 }
 
 
@@ -176,13 +183,14 @@ _KIND_DEFAULTS = {
     "too_many_redirects": "too_many_redirects",
     "invalid_url": "invalid_url",
     "read": "read",
+    "cancelled": "cancelled",
     "unknown": "unknown",
 }
 
 
 def error_from_payload(
     text: Optional[str], url: Optional[str] = None
-) -> TlsForgeError:
+) -> DamnedError:
     """Build the most specific exception for a native error payload.
 
     * ``msg`` becomes the user-facing message (``exc.message``).
@@ -201,7 +209,7 @@ def error_from_payload(
         # Plain string (or an older bridge): classify by its text.
         resolved_kind = _kind_from_message(message)
 
-    cls = _KIND_TO_EXC.get(resolved_kind, TlsForgeError)
+    cls = _KIND_TO_EXC.get(resolved_kind, DamnedError)
     if not message:
         if resolved_kind and resolved_kind != "unknown":
             message = _KIND_DEFAULTS.get(resolved_kind, resolved_kind)
@@ -210,7 +218,7 @@ def error_from_payload(
     return cls(message, url=effective_url, kind=resolved_kind or None)
 
 
-def error_from_message(message: str, url: Optional[str] = None) -> TlsForgeError:
+def error_from_message(message: str, url: Optional[str] = None) -> DamnedError:
     """Backwards-compatible alias for :func:`error_from_payload`."""
 
     return error_from_payload(message, url=url)

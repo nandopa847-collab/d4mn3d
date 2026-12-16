@@ -27,8 +27,9 @@ func (c *bufferedConn) Read(b []byte) (int, error) { return c.r.Read(b) }
 
 // dialRaw opens a TCP connection to addr, tunnelling through the proxy if any.
 func (s *Session) dialRaw(ctx context.Context, network, addr string) (net.Conn, error) {
+	timeout := connectTimeoutFrom(ctx, s.connectTimeout)
 	if s.proxyURL == nil {
-		d := &net.Dialer{Timeout: s.connectTimeout, KeepAlive: 30 * time.Second}
+		d := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
 		return d.DialContext(ctx, network, addr)
 	}
 
@@ -39,7 +40,7 @@ func (s *Session) dialRaw(ctx context.Context, network, addr string) (net.Conn, 
 			pw, _ := u.Password()
 			auth = &xproxy.Auth{User: u.Username(), Password: pw}
 		}
-		d, err := xproxy.SOCKS5("tcp", s.proxyURL.Host, auth, &net.Dialer{Timeout: s.connectTimeout})
+		d, err := xproxy.SOCKS5("tcp", s.proxyURL.Host, auth, &net.Dialer{Timeout: timeout})
 		if err != nil {
 			return nil, fmt.Errorf("socks5: %w", err)
 		}
@@ -51,7 +52,7 @@ func (s *Session) dialRaw(ctx context.Context, network, addr string) (net.Conn, 
 		return d.Dial(network, addr)
 
 	case "http", "https":
-		return dialHTTPProxy(ctx, s.proxyURL, addr, s.connectTimeout)
+		return dialHTTPProxy(ctx, s.proxyURL, addr, timeout)
 	}
 
 	return nil, fmt.Errorf("unsupported proxy scheme %q", s.proxyURL.Scheme)
@@ -63,6 +64,10 @@ func dialHTTPProxy(ctx context.Context, proxy *url.URL, target string, timeout t
 	conn, err := d.DialContext(ctx, "tcp", proxy.Host)
 	if err != nil {
 		return nil, fmt.Errorf("proxy: %w", err)
+	}
+	if timeout > 0 {
+		// Cover proxy TLS and the CONNECT exchange, not just the TCP dial.
+		_ = conn.SetDeadline(time.Now().Add(timeout))
 	}
 
 	if strings.EqualFold(proxy.Scheme, "https") {
@@ -100,6 +105,10 @@ func dialHTTPProxy(ctx context.Context, proxy *url.URL, target string, timeout t
 		conn.Close()
 		return nil, fmt.Errorf("proxy connect: status %d", resp.StatusCode)
 	}
+	if timeout > 0 {
+		// The tunnel is now a long-lived connection: clear the dial deadline.
+		_ = conn.SetDeadline(time.Time{})
+	}
 
 	return &bufferedConn{Conn: conn, r: br}, nil
 }
@@ -107,7 +116,14 @@ func dialHTTPProxy(ctx context.Context, proxy *url.URL, target string, timeout t
 // dialTLS does TCP (or proxy tunnel) then a uTLS handshake with the profile's
 // ClientHello. This is the function that decides JA3/JA4.
 func (s *Session) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
-	raw, err := s.dialRaw(ctx, network, addr)
+	connectTimeout := connectTimeoutFrom(ctx, s.connectTimeout)
+	dialCtx := ctx
+	var cancel context.CancelFunc
+	if connectTimeout > 0 {
+		dialCtx, cancel = context.WithTimeout(ctx, connectTimeout)
+		defer cancel()
+	}
+	raw, err := s.dialRaw(dialCtx, network, addr)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +143,7 @@ func (s *Session) dialTLS(ctx context.Context, network, addr string) (net.Conn, 
 	// withDisableHttp3=true: we speak HTTP/2 over TCP, so the ClientHello must
 	// not advertise h3 in ALPN (Chrome only offers h3 on QUIC).
 	conn := utls.UClient(raw, cfg, s.profile.ClientHello, s.profile.ShuffleExtensions, s.mode == "1.1", true)
-	if err := conn.HandshakeContext(ctx); err != nil {
+	if err := conn.HandshakeContext(dialCtx); err != nil {
 		raw.Close()
 		return nil, fmt.Errorf("tls handshake: %w", err)
 	}

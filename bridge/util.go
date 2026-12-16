@@ -8,13 +8,13 @@ import (
 	"fmt"
 	"sync"
 
-	"tlsforge/core"
+	"damned/core"
 )
 
 const errorKindUnknown = "unknown"
 
-// lastErr is the error reported by tf_last_error: the most recent error from
-// ANY export (including tf_session_new, where there is no session to ask).
+// lastErr is the error reported by damned_last_error: the most recent error from
+// ANY export (including damned_session_new, where there is no session to ask).
 // It is the only mutable global besides the handle counter, and it is guarded.
 var (
 	lastErrMu sync.Mutex
@@ -36,10 +36,10 @@ func lastError() string {
 	return lastErr
 }
 
-// sessionError is the wire shape of the error reported by tf_session_error
-// (and stored per response by tf_response_error when reads fail).
+// sessionError is the wire shape of the error reported by damned_session_error
+// (and stored per response by damned_response_error when reads fail).
 //
-// CONTRACTS.md does not pin the exact format of tf_session_error, but it does
+// CONTRACTS.md does not pin the exact format of damned_session_error, but it does
 // require the panic path to carry kind "unknown" and core documents
 // *core.Error{Kind, Msg, URL}; emitting that triple as JSON keeps every kind
 // machine-readable for the Python layer while staying a plain string.
@@ -79,7 +79,7 @@ func panicJSON(where string, r any) string {
 	return errorJSON(errorKindUnknown, fmt.Sprintf("%s: panic: %v", where, r), "")
 }
 
-// shortID returns a short random identifier for debug output (tf_session_id).
+// shortID returns a short random identifier for debug output (damned_session_id).
 func shortID() string {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {

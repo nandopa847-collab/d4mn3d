@@ -578,7 +578,7 @@ def load_baseline(profile: str) -> Optional[dict]:
 
 @dataclass
 class Diagnosis:
-    """Result of :meth:`tlsforge.Session.diagnose`.
+    """Result of :meth:`damned.Session.diagnose`.
 
     Attributes:
         profile: profile that was measured.

@@ -6,6 +6,7 @@ import base64
 import json as _json
 import mimetypes
 import os
+import stat
 import threading
 import time
 import uuid
@@ -17,7 +18,13 @@ from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 from ._ffi import _Lib, get_lib
 from .cookies import CookieJar, registrable_domain
 from .diagnose import DEFAULT_DIAGNOSE_URL, Diagnosis, diagnose_payload
-from .exceptions import TlsForgeConnectError, TlsForgeError, TlsForgeRedirectError, TlsForgeTimeout
+from .exceptions import (
+    DamnedCancelled,
+    DamnedConnectError,
+    DamnedError,
+    DamnedRedirectError,
+    DamnedTimeout,
+)
 from .models import Response
 from .solver import Challenge, Solution, as_solver, detect_challenge, normalize_solution
 
@@ -226,66 +233,315 @@ def _clean_disposition(value: str) -> str:
     return str(value).replace('"', "%22").replace("\r", "").replace("\n", "")
 
 
-def _file_entry(name: str, spec: Any) -> Tuple[str, str, bytes, str]:
-    filename: Optional[str] = None
-    content_type: Optional[str] = None
-
-    if hasattr(spec, "read"):
-        payload = spec.read()
-        filename = os.path.basename(getattr(spec, "name", "") or name)
-    elif isinstance(spec, (tuple, list)):
-        if len(spec) < 2:
-            raise TypeError("file tuple must be (filename, data[, content_type])")
-        filename = str(spec[0])
-        data = spec[1]
-        if len(spec) > 2 and spec[2]:
-            content_type = str(spec[2])
-        if hasattr(data, "read"):
-            data = data.read()
-        payload = data.encode("utf-8") if isinstance(data, str) else bytes(data)
-    else:
-        filename = name
-        payload = spec.encode("utf-8") if isinstance(spec, str) else bytes(spec)
-
-    if isinstance(payload, str):
-        payload = payload.encode("utf-8")
-    filename = filename or name
-    if not content_type:
-        content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    return name, filename, bytes(payload), content_type
+# ---------------------------------------------------------------------------
+# streaming uploads
+# ---------------------------------------------------------------------------
+_UPLOAD_CHUNK = 64 * 1024
 
 
-def _encode_multipart(data: Any, files: Any) -> Tuple[bytes, str]:
-    boundary = "----tlsforge" + uuid.uuid4().hex
-    out = bytearray()
+class _FileSegment:
+    __slots__ = ("source", "start", "remaining")
 
-    if data:
-        fields = (
-            [(str(k), str(v)) for k, v in data.items()]
-            if isinstance(data, Mapping)
-            else [(str(k), str(v)) for k, v in data]
+    def __init__(self, source: Any, start: Optional[int], remaining: Optional[int]) -> None:
+        # remaining is kept for inspection/tests; reads stop at EOF.
+        self.source = source
+        self.start = start
+        self.remaining = remaining
+
+
+class _StreamBody:
+    """Multipart/raw body streamed in chunks through a native upload pipe.
+
+    ``segments`` holds literal bytes and ``_FileSegment`` objects. File-like
+    sources are never read into memory: the producer thread reads at most
+    ``_UPLOAD_CHUNK`` bytes at a time and blocks when the transport is slow.
+    """
+
+    def __init__(
+        self,
+        content_type: str,
+        segments: List[Any],
+        content_length: Optional[int],
+        replayable: bool,
+    ) -> None:
+        self.content_type = content_type
+        self._segments = segments
+        self.content_length = content_length
+        self.replayable = replayable
+        self._attempts = 0
+        self._lock = threading.Lock()
+
+    def start_attempt(self) -> None:
+        with self._lock:
+            if self._attempts > 0 and not self.replayable:
+                raise DamnedError(
+                    "cannot replay a non-seekable streaming upload (redirect/retry)"
+                )
+            self._attempts += 1
+
+    def chunks(self) -> Iterator[bytes]:
+        for segment in self._segments:
+            if isinstance(segment, (bytes, bytearray, memoryview)):
+                if segment:
+                    yield bytes(segment)
+                continue
+            source = segment.source
+            if segment.start is not None:
+                source.seek(segment.start)
+            while True:
+                chunk = source.read(_UPLOAD_CHUNK)
+                if not chunk:
+                    break
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("utf-8")
+                yield bytes(chunk)
+
+
+class _UploadRun:
+    """One producer-thread attempt for a :class:`_StreamBody`."""
+
+    def __init__(self, lib: Any, handle: int, body: _StreamBody) -> None:
+        self._lib = lib
+        self._handle = handle
+        self._body = body
+        self.error: Optional[BaseException] = None
+        self._lock = threading.Lock()
+        self._ended = False
+        self._thread = threading.Thread(
+            target=self._pump, name="damned-upload", daemon=True
         )
-        for name, value in fields:
-            out += (
-                f"--{boundary}\r\n"
-                f'Content-Disposition: form-data; name="{_clean_disposition(name)}"'
-                "\r\n\r\n"
+        self._thread.start()
+
+    def _end(self, failed: bool = False, message: str = "") -> None:
+        with self._lock:
+            if self._ended:
+                return
+            self._ended = True
+        try:
+            if failed:
+                self._lib.upload_fail(self._handle, message or "upload failed")
+            else:
+                self._lib.upload_close(self._handle)
+        except Exception:
+            pass
+
+    def _pump(self) -> None:
+        try:
+            for chunk in self._body.chunks():
+                view = memoryview(chunk)
+                for offset in range(0, len(view), _UPLOAD_CHUNK):
+                    self._lib.upload_write(
+                        self._handle, bytes(view[offset : offset + _UPLOAD_CHUNK])
+                    )
+        except BaseException as exc:  # aborting the request closes the pipe
+            self.error = exc
+            self._end(True, str(exc))
+        else:
+            self._end(False)
+
+    def abort(self) -> None:
+        self._end(False)
+
+    def finish(self, timeout: float = 5.0) -> None:
+        self._thread.join(timeout)
+        if self._thread.is_alive():
+            # The transport stopped reading (early response/error): close the
+            # writer to unblock the producer thread.
+            self.abort()
+            self._thread.join(1.0)
+
+class _CancelScope:
+    """Cancellation token shared by one user request and its native hops.
+
+    A native request registers its session handle under a fresh ``cancel_id``.
+    Cancelling the scope calls ``damned_request_cancel`` for every active hop, so
+    an in-flight request (including a blocking body read) is aborted at once.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._active: Dict[str, Tuple[Any, int]] = {}
+
+    @property
+    def cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def register(self, lib: Any, native_handle: int, cancel_id: str) -> bool:
+        with self._lock:
+            if self._cancelled:
+                return False
+            self._active[cancel_id] = (lib, native_handle)
+            return True
+
+    def unregister(self, cancel_id: str) -> None:
+        with self._lock:
+            self._active.pop(cancel_id, None)
+
+    def cancel(self) -> None:
+        with self._lock:
+            if self._cancelled:
+                return
+            self._cancelled = True
+            active = list(self._active.items())
+        for cancel_id, (lib, native_handle) in active:
+            try:
+                lib.request_cancel(native_handle, cancel_id)
+            except Exception:
+                pass
+
+
+def _body_replayable(body: Any) -> bool:
+    if isinstance(body, _StreamBody):
+        return body.replayable
+    return True
+
+
+def _split_timeout(
+    value: Any, default_connect: Any
+) -> Tuple[Any, Any]:
+    """Return ``(read_timeout, connect_timeout)`` from a number or pair."""
+
+    if isinstance(value, (tuple, list)):
+        if len(value) != 2:
+            raise ValueError("timeout tuple must be (connect, read)")
+        return value[1], value[0]
+    if value is None:
+        return None, default_connect
+    return value, default_connect
+
+
+def _inspect_upload_source(source: Any) -> Tuple[Optional[int], Optional[int], bool]:
+    """Return (start_offset, remaining_bytes, seekable) for a file-like source."""
+
+    start: Optional[int] = None
+    remaining: Optional[int] = None
+    seekable = False
+    try:
+        if hasattr(source, "tell"):
+            start = int(source.tell())
+        if hasattr(source, "seek") and start is not None:
+            seekable = True
+        if hasattr(source, "getbuffer"):
+            remaining = max(0, source.getbuffer().nbytes - (start or 0))
+        elif hasattr(source, "fileno"):
+            mode = getattr(source, "mode", "")
+            if isinstance(mode, str) and "b" in mode:
+                st = os.fstat(source.fileno())
+                if stat.S_ISREG(st.st_mode):
+                    remaining = max(0, st.st_size - (start or 0))
+    except Exception:
+        remaining = None
+    return start, remaining, seekable
+
+
+class _MultipartBuilder:
+    def __init__(self, data: Any, files: Any) -> None:
+        self.boundary = "----damned" + uuid.uuid4().hex
+        self.content_type = f"multipart/form-data; boundary={self.boundary}"
+        self.segments: List[Any] = []
+        self.content_length: Optional[int] = 0
+        self.replayable = True
+
+        if data:
+            fields = (
+                [(str(k), str(v)) for k, v in data.items()]
+                if isinstance(data, Mapping)
+                else [(str(k), str(v)) for k, v in data]
+            )
+            for name, value in fields:
+                self._add_bytes(
+                    (
+                        f"--{self.boundary}\r\n"
+                        f'Content-Disposition: form-data; name="{_clean_disposition(name)}"'
+                        "\r\n\r\n"
+                    ).encode("utf-8")
+                )
+                self._add_bytes(value.encode("utf-8"))
+                self._add_bytes(b"\r\n")
+
+        source = list(files.items()) if isinstance(files, Mapping) else list(files)
+        for name, spec in source:
+            self._add_file(str(name), spec)
+
+        self._add_bytes(f"--{self.boundary}--\r\n".encode("utf-8"))
+
+    def _add_bytes(self, value: bytes) -> None:
+        if not value:
+            return
+        if self.content_length is not None:
+            self.content_length += len(value)
+        self.segments.append(value)
+
+    def _add_source(self, source: Any) -> None:
+        if isinstance(source, str):
+            source = source.encode("utf-8")
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            self._add_bytes(bytes(source))
+            return
+        start, remaining, seekable = _inspect_upload_source(source)
+        if not seekable:
+            self.replayable = False
+        self.segments.append(_FileSegment(source, start, remaining))
+        if remaining is None:
+            self.content_length = None
+        elif self.content_length is not None:
+            self.content_length += remaining
+
+    def _add_file(self, field: str, spec: Any) -> None:
+        filename: Optional[str] = None
+        content_type: Optional[str] = None
+
+        if hasattr(spec, "read"):
+            source = spec
+            filename = os.path.basename(getattr(spec, "name", "") or field)
+        elif isinstance(spec, (tuple, list)):
+            if len(spec) < 2:
+                raise TypeError("file tuple must be (filename, data[, content_type])")
+            filename = str(spec[0])
+            raw = spec[1]
+            if len(spec) > 2 and spec[2]:
+                content_type = str(spec[2])
+            if hasattr(raw, "read"):
+                source = raw
+            elif isinstance(raw, str):
+                source = raw.encode("utf-8")
+            else:
+                source = bytes(raw)
+        else:
+            filename = field
+            if isinstance(spec, str):
+                source = spec.encode("utf-8")
+            else:
+                source = bytes(spec)
+
+        filename = filename or field
+        if not content_type:
+            content_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+
+        self._add_bytes(
+            (
+                f"--{self.boundary}\r\n"
+                f'Content-Disposition: form-data; name="{_clean_disposition(field)}"; '
+                f'filename="{_clean_disposition(filename)}"\r\n'
+                f"Content-Type: {content_type}\r\n\r\n"
             ).encode("utf-8")
-            out += value.encode("utf-8") + b"\r\n"
+        )
+        self._add_source(source)
+        self._add_bytes(b"\r\n")
 
-    source = list(files.items()) if isinstance(files, Mapping) else list(files)
-    for name, spec in source:
-        field, filename, payload, content_type = _file_entry(str(name), spec)
-        out += (
-            f"--{boundary}\r\n"
-            f'Content-Disposition: form-data; name="{_clean_disposition(field)}"; '
-            f'filename="{_clean_disposition(filename)}"\r\n'
-            f"Content-Type: {content_type}\r\n\r\n"
-        ).encode("utf-8")
-        out += payload + b"\r\n"
+    def build(self) -> _StreamBody:
+        return _StreamBody(
+            self.content_type,
+            self.segments,
+            self.content_length,
+            self.replayable,
+        )
 
-    out += f"--{boundary}--\r\n".encode("utf-8")
-    return bytes(out), f"multipart/form-data; boundary={boundary}"
+
+def _prepare_multipart(data: Any, files: Any) -> _StreamBody:
+    return _MultipartBuilder(data, files).build()
 
 
 def _encode_body(data: Any, json_value: Any) -> Tuple[bytes, Optional[str]]:
@@ -518,6 +774,8 @@ class Session:
         max_redirects: Optional[int] = None,
         referer: Optional[str] = None,
         impersonate: Optional[str] = None,
+        cancel_event: Any = None,
+        _cancel_scope: Optional[_CancelScope] = None,
         **kwargs: Any,
     ) -> Response:
         """Perform one request, following redirects and clearing challenges.
@@ -533,7 +791,7 @@ class Session:
         """
 
         if self._closed or self._handle is None:
-            raise TlsForgeError("session is closed")
+            raise DamnedError("session is closed")
 
         method = str(method).upper()
         target = _apply_params(str(url), params)
@@ -548,7 +806,8 @@ class Session:
 
         pairs = _headers_to_pairs(headers)
         if files:
-            body, content_type = _encode_multipart(data, files)
+            body = _prepare_multipart(data, files)
+            content_type = body.content_type
         else:
             body, content_type = _encode_body(data, json)
         if content_type and not _has_header(pairs, "content-type"):
@@ -563,8 +822,13 @@ class Session:
             max_redirects = self.max_redirects
         else:
             max_redirects = int(max_redirects)
-        timeout = timeout
-        request_timeout = self.timeout if timeout is None else timeout
+        request_timeout, request_connect_timeout = _split_timeout(
+            timeout, self._connect_timeout
+        )
+        if request_timeout is None:
+            request_timeout = self.timeout
+        if request_connect_timeout is None:
+            request_connect_timeout = self._connect_timeout
         request_http_version = kwargs.pop("http_version", None)
         if retries is None:
             retries = self.retries
@@ -576,78 +840,119 @@ class Session:
         if proxy is not None and not isinstance(proxy, str):
             proxy = self._rotate_proxy(proxy)
 
-        idempotent = method in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"}
-        attempt = 0
-        while True:
-            try:
-                response = self._send(
-                    method,
-                    target,
-                    pairs,
-                    body,
-                    timeout=request_timeout,
-                    allow_redirects=allow_redirects,
-                    stream=stream,
-                    proxy=proxy,
-                    proxies=proxies,
-                    max_redirects=max_redirects,
-                    http_version=request_http_version,
-                    cookies_extra=extra_cookies,
-                    impersonate=impersonate,
-                    **kwargs,
+        if cancel_event is not None and _cancel_scope is not None:
+            raise ValueError("pass either cancel_event or _cancel_scope, not both")
+        scope = _cancel_scope
+        watcher: Optional[threading.Thread] = None
+        watcher_stop: Optional[threading.Event] = None
+        if cancel_event is not None:
+            if not callable(getattr(cancel_event, "is_set", None)):
+                raise TypeError("cancel_event must be a threading.Event-like object")
+            scope = _CancelScope()
+            if cancel_event.is_set():
+                scope.cancel()
+            else:
+                watcher_stop = threading.Event()
+
+                def _watch() -> None:
+                    assert watcher_stop is not None and scope is not None
+                    while not watcher_stop.is_set():
+                        if cancel_event.wait(0.05):
+                            scope.cancel()
+                            return
+
+                watcher = threading.Thread(
+                    target=_watch, name="damned-cancel", daemon=True
                 )
-                break
-            except TlsForgeConnectError:
-                if attempt >= retry_count:
-                    raise
-            except TlsForgeTimeout:
-                # Retrying a non-idempotent request could duplicate it.
-                if not idempotent or attempt >= retry_count:
-                    raise
-            attempt += 1
-            if backoff:
-                time.sleep(backoff * attempt)
+                watcher.start()
 
-        if self._solver is None or stream:
-            return response
+        try:
+            idempotent = method in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"}
+            attempt = 0
+            while True:
+                try:
+                    response = self._send(
+                        method,
+                        target,
+                        pairs,
+                        body,
+                        timeout=request_timeout,
+                        connect_timeout=request_connect_timeout,
+                        allow_redirects=allow_redirects,
+                        stream=stream,
+                        proxy=proxy,
+                        proxies=proxies,
+                        max_redirects=max_redirects,
+                        http_version=request_http_version,
+                        cookies_extra=extra_cookies,
+                        impersonate=impersonate,
+                        cancel_scope=scope,
+                        **kwargs,
+                    )
+                    break
+                except DamnedConnectError:
+                    if attempt >= retry_count or not _body_replayable(body):
+                        raise
+                except DamnedTimeout:
+                    # Retrying a non-idempotent request could duplicate it.
+                    if (
+                        not idempotent
+                        or attempt >= retry_count
+                        or not _body_replayable(body)
+                    ):
+                        raise
+                attempt += 1
+                if backoff:
+                    time.sleep(backoff * attempt)
 
-        challenge = detect_challenge(response)
-        if challenge is None:
-            return response
+            if self._solver is None or stream:
+                return response
 
-        solution = normalize_solution(self._solver.solve(challenge))
-        if solution is None:
-            return response
+            challenge = detect_challenge(response)
+            if challenge is None or not _body_replayable(body):
+                return response
 
-        self._install_solution(solution, challenge)
-        retry_pairs = list(pairs) + [
-            (str(name), str(value)) for name, value in solution.headers.items()
-        ]
-        return self._send(
-            method,
-            target,
-            retry_pairs,
-            body,
-            timeout=request_timeout,
-            allow_redirects=allow_redirects,
-            stream=False,
-            proxy=proxy,
-            proxies=proxies,
-            max_redirects=max_redirects,
-            http_version=request_http_version,
-            cookies_extra=extra_cookies,
-            impersonate=impersonate,
-            **kwargs,
-        )
+            solution = normalize_solution(self._solver.solve(challenge))
+            if solution is None:
+                return response
+
+            self._install_solution(solution, challenge)
+            retry_pairs = list(pairs) + [
+                (str(name), str(value)) for name, value in solution.headers.items()
+            ]
+            return self._send(
+                method,
+                target,
+                retry_pairs,
+                body,
+                timeout=request_timeout,
+                connect_timeout=request_connect_timeout,
+                allow_redirects=allow_redirects,
+                stream=False,
+                proxy=proxy,
+                proxies=proxies,
+                max_redirects=max_redirects,
+                http_version=request_http_version,
+                cookies_extra=extra_cookies,
+                impersonate=impersonate,
+                cancel_scope=scope,
+                **kwargs,
+            )
+        finally:
+            if watcher is not None:
+                assert watcher_stop is not None
+                watcher_stop.set()
+                watcher.join(1.0)
 
     def _send(
         self,
         method: str,
         url: str,
         headers: List[Tuple[str, str]],
-        body: bytes,
+        body: Any,
         *,
         timeout: Any,
+        connect_timeout: Any = None,
         allow_redirects: bool,
         stream: bool,
         proxy: Optional[Any],
@@ -656,6 +961,7 @@ class Session:
         http_version: Optional[str],
         cookies_extra: Optional[List[Tuple[str, str]]],
         impersonate: Optional[str] = None,
+        cancel_scope: Optional[_CancelScope] = None,
         **kwargs: Any,
     ) -> Response:
         started = time.perf_counter()
@@ -689,11 +995,13 @@ class Session:
                 headers=current_headers,
                 data=current_body,
                 timeout=timeout,
+                connect_timeout=connect_timeout,
                 proxy=hop_proxy,
                 http_version=http_version,
                 cookies_extra=active_cookies,
                 impersonate=impersonate,
                 omit_headers=omit_headers,
+                cancel_scope=cancel_scope,
                 **kwargs,
             )
 
@@ -714,7 +1022,7 @@ class Session:
 
             if len(history) >= max_redirects:
                 response.close()
-                raise TlsForgeRedirectError(
+                raise DamnedRedirectError(
                     f"exceeded {max_redirects} redirects", url=current_url
                 )
 
@@ -729,7 +1037,7 @@ class Session:
             next_url = urljoin(last_url, str(location))
             last_parts, next_parts = urlsplit(last_url), urlsplit(next_url)
             if last_parts.scheme == "https" and next_parts.scheme == "http":
-                raise TlsForgeRedirectError(
+                raise DamnedRedirectError(
                     "refusing https -> http redirect", url=next_url
                 )
 
@@ -820,18 +1128,21 @@ class Session:
         headers: Any = None,
         data: Any = None,
         timeout: Any = None,
+        connect_timeout: Any = None,
         proxy: Optional[str] = None,
         http_version: Optional[str] = None,
         cookies_extra: Optional[List[Tuple[str, str]]] = None,
         impersonate: Optional[str] = None,
         omit_headers: Optional[List[str]] = None,
+        cancel_scope: Optional[_CancelScope] = None,
         **kwargs: Any,
     ) -> Response:
         if self._closed or self._handle is None:
-            raise TlsForgeError("session is closed")
+            raise DamnedError("session is closed")
 
         pairs = _headers_to_pairs(headers)
-        body = data or b""
+        body = data if data is not None else b""
+        stream_body = body if isinstance(body, _StreamBody) else None
         omit = [str(name).lower() for name in (omit_headers or ())]
         omit_set = set(omit)
 
@@ -863,8 +1174,17 @@ class Session:
             "method": str(method).upper(),
             "url": url,
             "headers": [[name, value] for name, value in merged],
-            "body_b64": base64.b64encode(body).decode("ascii") if body else "",
+            "body_b64": (
+                ""
+                if stream_body is not None
+                else (base64.b64encode(body).decode("ascii") if body else "")
+            ),
             "timeout_ms": _to_ms(self.timeout if timeout is None else timeout),
+            "connect_timeout_ms": _to_ms(
+                self._connect_timeout
+                if connect_timeout is None
+                else connect_timeout
+            ),
             # Redirects are followed in Python so `.history` is accurate.
             "allow_redirects": False,
             "max_redirects": 0,
@@ -880,8 +1200,51 @@ class Session:
         payload.update(kwargs)
 
         native_handle = self._handle_for(impersonate)
-        handle = self._lib.request(native_handle, payload)
+        cancel_id: Optional[str] = None
+        if cancel_scope is not None:
+            if cancel_scope.cancelled:
+                raise DamnedCancelled(
+                    "request was cancelled", url=url, kind="cancelled"
+                )
+            cancel_id = uuid.uuid4().hex
+            if not cancel_scope.register(self._lib, native_handle, cancel_id):
+                cancel_id = None
+                raise DamnedCancelled(
+                    "request was cancelled", url=url, kind="cancelled"
+                )
+            payload["cancel_id"] = cancel_id
+
+        run: Optional[_UploadRun] = None
+        handle: Optional[int] = None
+        upload_handle: Optional[int] = None
+        upload_handed_off = False
         try:
+            if stream_body is not None:
+                stream_body.start_attempt()
+                upload_handle = self._lib.upload_new()
+                try:
+                    run = _UploadRun(self._lib, upload_handle, stream_body)
+                except BaseException:
+                    try:
+                        self._lib.upload_close(upload_handle)
+                    except Exception:
+                        pass
+                    raise
+                payload["body_upload"] = str(upload_handle)
+                if stream_body.content_length is not None:
+                    payload["content_length"] = int(stream_body.content_length)
+
+            handle = self._lib.request(native_handle, payload)
+            if upload_handle is not None:
+                # The native response owns the upload handle from here on and
+                # releases it when the response closes.
+                upload_handed_off = True
+            if run is not None:
+                # Normally the upload finished before the response headers;
+                # on an early response the native side already closed the
+                # read end, which unblocks the producer.
+                run.finish(1.0)
+
             status = self._lib.response_status(handle)
             raw_headers = self._lib.response_headers(handle)
             final_url = self._lib.response_url(handle) or url
@@ -891,20 +1254,44 @@ class Session:
             for name, value in raw_headers:
                 if name.lower() == "set-cookie":
                     self.cookies.set_from_set_cookie(value, final_url)
-        except BaseException:
-            self._lib.response_close(handle)
-            raise
 
-        return Response(
-            status,
-            raw_headers,
-            None,
-            final_url,
-            proto,
-            conn_info,
-            _lib=self._lib,
-            _handle=handle,
-        )
+            on_close = None
+            if cancel_scope is not None and cancel_id is not None:
+                scope_ref = cancel_scope
+                cancel_ref = cancel_id
+                on_close = lambda: scope_ref.unregister(cancel_ref)
+
+            response = Response(
+                status,
+                raw_headers,
+                None,
+                final_url,
+                proto,
+                conn_info,
+                _lib=self._lib,
+                _handle=handle,
+                _on_close=on_close,
+            )
+            handle = None  # ownership moved to Response
+            return response
+        except BaseException:
+            if handle is not None:
+                try:
+                    self._lib.response_close(handle)
+                except Exception:
+                    pass
+            if run is not None:
+                run.abort()
+                run.finish(1.0)
+            if cancel_scope is not None and cancel_id is not None:
+                cancel_scope.unregister(cancel_id)
+            raise
+        finally:
+            if upload_handle is not None and not upload_handed_off:
+                try:
+                    self._lib.upload_release(upload_handle)
+                except Exception:
+                    pass
 
     # -- shortcuts ----------------------------------------------------
     def get(self, url: str, **kwargs: Any) -> Response:
@@ -945,7 +1332,7 @@ class Session:
         and compares it field by field with the bundled baseline for that
         profile.  ``baseline`` can override the bundled JSON document.
 
-        Returns a :class:`~tlsforge.diagnose.Diagnosis` whose ``.ok`` is True
+        Returns a :class:`~damned.diagnose.Diagnosis` whose ``.ok`` is True
         when every critical field matches, whose ``__str__`` renders a table,
         and whose ``.to_dict()`` is JSON-serializable.
         """
@@ -958,7 +1345,7 @@ class Session:
             impersonate=profile,
         )
         if response.status_code != 200:
-            raise TlsForgeError(
+            raise DamnedError(
                 f"diagnose: {url} answered HTTP {response.status_code}"
             )
         canonical = str(response.conn_info.get("profile") or "").strip()
@@ -967,7 +1354,7 @@ class Session:
         try:
             payload = response.json()
         except Exception as exc:
-            raise TlsForgeError(
+            raise DamnedError(
                 f"diagnose: {url} did not return a JSON fingerprint: {exc}"
             ) from exc
         return diagnose_payload(
@@ -982,7 +1369,7 @@ class Session:
 
         if not profile or str(profile).strip().lower() == self.impersonate.strip().lower():
             if self._handle is None:
-                raise TlsForgeError("session is closed")
+                raise DamnedError("session is closed")
             return self._handle
         key = str(profile).strip().lower()
         cached = self._alt_handles.get(key)

@@ -1,7 +1,7 @@
 """Núcleo compartido de verificación de fingerprints contra tls.peet.ws.
 
 Sin dependencias externas (solo stdlib). La normalización, comparación e
-impresión viven en ``tlsforge.diagnose`` (paquete Python) para que
+impresión viven en ``damned.diagnose`` (paquete Python) para que
 ``Session.diagnose()`` y los scripts usen exactamente el mismo código; este
 módulo solo añade el acceso al paquete, la petición a peet.ws y utilidades de
 JSON.
@@ -24,10 +24,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Permite usar el repo sin instalar: añade <repo>/python a sys.path antes de
 # importar el paquete.
 _PKG_DIR = REPO_ROOT / "python"
-if (_PKG_DIR / "tlsforge").is_dir() and str(_PKG_DIR) not in sys.path:
+if (_PKG_DIR / "damned").is_dir() and str(_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(_PKG_DIR))
 
-from tlsforge.diagnose import (  # noqa: E402
+from damned.diagnose import (  # noqa: E402
     BASELINES_DIR,
     COMPARE_FIELDS,
     DEFAULT_DIAGNOSE_URL,
@@ -53,50 +53,50 @@ PEET_ALL_URL = DEFAULT_DIAGNOSE_URL
 def _ensure_repo_python_path() -> None:
     """Permite usar el repo sin instalar: añade ``<repo>/python`` a sys.path."""
     pkg_dir = REPO_ROOT / "python"
-    if (pkg_dir / "tlsforge").is_dir() and str(pkg_dir) not in sys.path:
+    if (pkg_dir / "damned").is_dir() and str(pkg_dir) not in sys.path:
         sys.path.insert(0, str(pkg_dir))
 
 
 class TlsforgeUnavailable(RuntimeError):
-    """El paquete ``tlsforge`` (o su ``libtlsforge.so``) no se puede importar."""
+    """El paquete ``damned`` (o su ``libdamned.so``) no se puede importar."""
 
 
 # ---------------------------------------------------------------------------
-# Import del paquete tlsforge
+# Import del paquete damned
 # ---------------------------------------------------------------------------
 
 def _ensure_repo_python_path() -> None:
     """Permite usar el repo sin instalar: añade ``<repo>/python`` a sys.path."""
     pkg_dir = REPO_ROOT / "python"
-    if (pkg_dir / "tlsforge").is_dir() and str(pkg_dir) not in sys.path:
+    if (pkg_dir / "damned").is_dir() and str(pkg_dir) not in sys.path:
         sys.path.insert(0, str(pkg_dir))
 
 
-def import_tlsforge(required: bool = True):
-    """Devuelve el módulo ``tlsforge`` o lanza ``TlsforgeUnavailable``.
+def import_damned(required: bool = True):
+    """Devuelve el módulo ``damned`` o lanza ``TlsforgeUnavailable``.
 
     No imprime nada: el mensaje con instrucciones lo da cada CLI, así los tests
     pueden saltar limpiamente con ``pytest.importorskip``.
     """
     _ensure_repo_python_path()
     try:
-        import tlsforge  # noqa: WPS433 (import perezoso a propósito)
+        import damned  # noqa: WPS433 (import perezoso a propósito)
     except Exception as exc:  # ImportError o error al cargar el .so
         if required:
             raise TlsforgeUnavailable(str(exc)) from exc
         return None
-    return tlsforge
+    return damned
 
 
-def tlsforge_hint() -> str:
+def damned_hint() -> str:
     """Texto de ayuda común cuando falta el paquete o la librería."""
     return (
-        "tlsforge no está listo para usarse (falta el paquete o la libreria nativa).\n"
+        "damned no está listo para usarse (falta el paquete o la libreria nativa).\n"
         "  1) compila la libreria:  ./scripts/build.sh\n"
-        "     (o a mano: go build -buildmode=c-shared -o dist/libtlsforge.so ./bridge)\n"
+        "     (o a mano: go build -buildmode=c-shared -o dist/libdamned.so ./bridge)\n"
         "  2) instala el paquete:   cd python && pip install -e .\n"
         "     o sin instalar:       export PYTHONPATH=\"$PWD/python\"\n"
-        "  3) si el .so esta en otro sitio: export TLSFORGE_LIB=/ruta/libtlsforge.so\n"
+        "  3) si el .so esta en otro sitio: export DAMNED_LIB=/ruta/libdamned.so\n"
         "  Ver README.md."
     )
 
@@ -107,7 +107,7 @@ def looks_like_missing_library(message: str) -> bool:
         needle in low
         for needle in (
             "native library",
-            "libtlsforge",
+            "libdamned",
             "shared library",
             "cannot open shared object",
             "no such file or directory",
@@ -115,7 +115,7 @@ def looks_like_missing_library(message: str) -> bool:
     )
 
 # ---------------------------------------------------------------------------
-# HTTP: obtener la respuesta de peet.ws con tlsforge
+# HTTP: obtener la respuesta de peet.ws con damned
 # ---------------------------------------------------------------------------
 
 def _response_json(response):
@@ -151,14 +151,14 @@ def fetch_peet(profile: str, url: str = PEET_ALL_URL, timeout: float = 30.0):
     Lanza ``TlsforgeUnavailable`` si el paquete no está; cualquier error de red
     se propaga tal cual para que el llamador decida.
     """
-    tlsforge = import_tlsforge()
+    damned = import_damned()
     session = None
     try:
         try:
-            session = tlsforge.Session(impersonate=profile, timeout=timeout)
+            session = damned.Session(impersonate=profile, timeout=timeout)
         except TypeError:
             # Firmas antiguas sin timeout.
-            session = tlsforge.Session(impersonate=profile)
+            session = damned.Session(impersonate=profile)
         response = session.get(url)
         status = getattr(response, "status_code", None)
         return status, _response_json(response)

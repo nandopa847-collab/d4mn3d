@@ -10,27 +10,32 @@ import pytest
 # Allow running the tests from the repository root, not just from python/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tlsforge.exceptions import (
+from damned.exceptions import (
     HTTPError,
-    TlsForgeConnectError,
-    TlsForgeError,
-    TlsForgeProxyError,
-    TlsForgeRedirectError,
-    TlsForgeTimeout,
-    TlsForgeTLSError,
+    DamnedCancelled,
+    DamnedConnectError,
+    DamnedError,
+    DamnedProxyError,
+    DamnedRedirectError,
+    DamnedTimeout,
+    DamnedTLSError,
     error_from_message,
     error_from_payload,
     parse_error,
 )
-from tlsforge.models import CaseInsensitiveHeaders, Response
-from tlsforge.session import (
+from damned.models import CaseInsensitiveHeaders, Response
+from damned.session import (
     CookieJar,
     _apply_params,
+    _CancelScope,
     _encode_body,
+    _FileSegment,
     _headers_to_pairs,
     _normalize_http_version,
+    _split_timeout,
+    _StreamBody,
 )
-from tlsforge.solver import (
+from damned.solver import (
     Challenge,
     Solution,
     as_solver,
@@ -42,17 +47,18 @@ from tlsforge.solver import (
 @pytest.mark.parametrize(
     ("message", "expected"),
     [
-        ("timeout: deadline exceeded", TlsForgeTimeout),
-        ("kind: timeout ...", TlsForgeTimeout),
-        ("connect: connection refused", TlsForgeConnectError),
-        ("tls: bad certificate", TlsForgeTLSError),
-        ("proxy: tunnel failed", TlsForgeProxyError),
-        ("too_many_redirects: 11 > 10", TlsForgeRedirectError),
-        ("kind: too_many_redirects", TlsForgeRedirectError),
-        ("invalid_url: no scheme", TlsForgeError),
-        ("read: unexpected EOF", TlsForgeError),
-        ("already connected", TlsForgeError),  # no word-boundary match
-        ("", TlsForgeError),
+        ("timeout: deadline exceeded", DamnedTimeout),
+        ("kind: timeout ...", DamnedTimeout),
+        ("connect: connection refused", DamnedConnectError),
+        ("tls: bad certificate", DamnedTLSError),
+        ("proxy: tunnel failed", DamnedProxyError),
+        ("too_many_redirects: 11 > 10", DamnedRedirectError),
+        ("kind: too_many_redirects", DamnedRedirectError),
+        ("invalid_url: no scheme", DamnedError),
+        ("read: unexpected EOF", DamnedError),
+        ("cancelled: caller aborted", DamnedCancelled),
+        ("already connected", DamnedError),  # no word-boundary match
+        ("", DamnedError),
     ],
 )
 def test_error_mapping(message: str, expected: type) -> None:
@@ -73,7 +79,7 @@ def test_parse_json_error_payload() -> None:
         '{"kind":"proxy","msg":"tunnel refused","url":""}',
         url="https://fallback.test/",
     )
-    assert isinstance(error, TlsForgeProxyError)
+    assert isinstance(error, DamnedProxyError)
     assert error.message == "tunnel refused"
     assert error.kind == "proxy"
     assert error.url == "https://fallback.test/"
@@ -86,12 +92,12 @@ def test_parse_invalid_json_falls_back_to_plain_message() -> None:
     assert payload.url == ""
 
     error = error_from_payload("{not json")
-    assert isinstance(error, TlsForgeError)
+    assert isinstance(error, DamnedError)
     assert error.message == "{not json"
 
     # A plain legacy "kind: message" string is still classified.
     legacy = error_from_payload("timeout: deadline exceeded")
-    assert isinstance(legacy, TlsForgeTimeout)
+    assert isinstance(legacy, DamnedTimeout)
     assert legacy.kind == "timeout"
 
 
@@ -325,3 +331,60 @@ def test_as_solver_shapes() -> None:
 )
 def test_normalize_http_version(raw, expected) -> None:
     assert _normalize_http_version(raw) == expected
+
+
+def test_split_timeout_accepts_number_and_connect_read_pair() -> None:
+    assert _split_timeout(None, 10) == (None, 10)
+    assert _split_timeout(3.0, 10) == (3.0, 10)
+    assert _split_timeout((0.5, 2.5), 10) == (2.5, 0.5)
+    with pytest.raises(ValueError):
+        _split_timeout((1, 2, 3), 10)
+
+
+def test_stream_body_blocks_non_seekable_replay() -> None:
+    class Source:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def read(self, size: int) -> bytes:
+            self.reads += 1
+            return b"x" if self.reads == 1 else b""
+
+    body = _StreamBody(
+        "text/plain", [_FileSegment(Source(), None, None)], None, False
+    )
+    body.start_attempt()
+    with pytest.raises(DamnedError, match="non-seekable"):
+        body.start_attempt()
+
+
+def test_stream_body_replays_seekable_source_from_initial_offset() -> None:
+    import io
+
+    stream = io.BytesIO(b"prefix-data")
+    stream.seek(7)
+    body = _StreamBody(
+        "text/plain", [_FileSegment(stream, 7, 4)], 4, True
+    )
+    body.start_attempt()
+    assert b"".join(body.chunks()) == b"data"
+    body.start_attempt()
+    assert b"".join(body.chunks()) == b"data"
+
+
+def test_cancel_scope_cancels_active_handles_once() -> None:
+    class FakeLib:
+        def __init__(self) -> None:
+            self.calls: list = []
+
+        def request_cancel(self, handle: int, cancel_id: str) -> None:
+            self.calls.append((handle, cancel_id))
+
+    lib = FakeLib()
+    scope = _CancelScope()
+    assert scope.register(lib, 42, "id-1") is True
+    scope.cancel()
+    assert lib.calls == [(42, "id-1")]
+    assert scope.register(lib, 42, "id-2") is False
+    scope.cancel()
+    assert lib.calls == [(42, "id-1")]

@@ -1,4 +1,4 @@
-"""Configuración común de pytest para los tests de tlsforge.
+"""Configuración común de pytest para los tests de damned.
 
 - Deja importables ``echo_server`` (tests/servers) y ``fingerprint_core``
   (scripts/) sin instalar nada.

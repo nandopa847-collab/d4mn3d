@@ -2,15 +2,15 @@ SHELL := /bin/bash
 PYTHON ?= python3
 
 DIST  := dist
-LIB   := $(DIST)/libtlsforge.so
-HDR   := $(DIST)/libtlsforge.h
-PYLIB := python/tlsforge/_lib
+LIB   := $(DIST)/libdamned.so
+HDR   := $(DIST)/libdamned.h
+PYLIB := python/damned/_lib
 
 .PHONY: all build test python-test clean
 
 all: build
 
-## Compila dist/libtlsforge.so + .h y los copia a python/tlsforge/_lib/
+## Compila dist/libdamned.so + .h y los copia a python/damned/_lib/
 build:
 	@./scripts/build.sh
 
@@ -25,4 +25,4 @@ python-test: build
 
 ## Artefactos generados (no toca fuentes)
 clean:
-	rm -f $(LIB) $(HDR) $(PYLIB)/libtlsforge.so $(PYLIB)/libtlsforge.h
+	rm -f $(LIB) $(HDR) $(PYLIB)/libdamned.so $(PYLIB)/libdamned.h

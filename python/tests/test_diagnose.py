@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from tlsforge import AsyncSession, Diagnosis, Session, available_baselines
-from tlsforge.diagnose import (
+from damned import AsyncSession, Diagnosis, Session, available_baselines
+from damned.diagnose import (
     diagnose_payload,
     load_baseline,
     normalize_peet,
@@ -23,7 +23,7 @@ def _fixture_payload() -> dict:
 
 
 def _fake_once_with(payload: dict):
-    from tlsforge.models import Response
+    from damned.models import Response
 
     body = json.dumps(payload).encode("utf-8")
 
@@ -142,7 +142,7 @@ def test_diagnose_profile_override_uses_alternate_handle(
     seen = {}
 
     def fake_once(self, method, url, **kwargs):  # noqa: ANN001, ANN202
-        from tlsforge.models import Response
+        from damned.models import Response
 
         seen.update(kwargs)
         seen["url"] = url
@@ -168,8 +168,8 @@ def test_diagnose_profile_override_uses_alternate_handle(
 def test_diagnose_rejects_non_json_and_error_status(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from tlsforge import TlsForgeError
-    from tlsforge.models import Response
+    from damned import DamnedError
+    from damned.models import Response
 
     session = Session()
     monkeypatch.setattr(
@@ -177,7 +177,7 @@ def test_diagnose_rejects_non_json_and_error_status(
         "_request_once",
         lambda method, url, **kw: Response(502, [], b"bad gateway", url, "HTTP/1.1"),
     )
-    with pytest.raises(TlsForgeError, match="HTTP 502"):
+    with pytest.raises(DamnedError, match="HTTP 502"):
         session.diagnose("https://tls.peet.ws/api/all")
 
     monkeypatch.setattr(
@@ -185,7 +185,7 @@ def test_diagnose_rejects_non_json_and_error_status(
         "_request_once",
         lambda method, url, **kw: Response(200, [], b"not json", url, "HTTP/1.1"),
     )
-    with pytest.raises(TlsForgeError, match="JSON"):
+    with pytest.raises(DamnedError, match="JSON"):
         session.diagnose("https://tls.peet.ws/api/all")
 
 
@@ -211,7 +211,7 @@ def test_async_session_diagnose(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_grease_ciphers_compare_equal_across_random_values() -> None:
-    from tlsforge.diagnose import compare_fingerprints
+    from damned.diagnose import compare_fingerprints
 
     baseline = {"tls": {"ciphers": ["TLS_GREASE (0xDADA)", "TLS_AES_128_GCM_SHA256"]}}
     actual = {"tls": {"ciphers": ["TLS_GREASE (0x5A5A)", "TLS_AES_128_GCM_SHA256"]}}
@@ -224,7 +224,7 @@ def test_non_chromium_keeps_ja3_strict() -> None:
     baseline = normalize_peet(payload, profile="firefox_148")
     changed = json.loads(json.dumps(payload))
     changed["tls"]["ja3_hash"] = "0" * 32
-    from tlsforge.diagnose import diagnose_payload
+    from damned.diagnose import diagnose_payload
 
     diagnosis = diagnose_payload(changed, profile="firefox_148", baseline=baseline)
     assert diagnosis.ok is False
@@ -233,7 +233,7 @@ def test_non_chromium_keeps_ja3_strict() -> None:
 
 
 def test_alpn_fallback_maps_http3_versions() -> None:
-    from tlsforge.diagnose import _alpn
+    from damned.diagnose import _alpn
 
     for version in ("h3", "HTTP/3", "http/3.0"):
         assert _alpn({"http_version": version}, {}) == ["h3"]

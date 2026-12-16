@@ -1,18 +1,20 @@
-"""Asynchronous wrapper around :class:`tlsforge.Session`.
+"""Asynchronous wrapper around :class:`damned.Session`.
 
-The native ABI is blocking, so every call runs in a worker thread via
-:func:`asyncio.to_thread`.  Headers and cookies are shared with the underlying
-synchronous session.
+The native ABI is blocking, so each request runs in an executor thread via
+``loop.run_in_executor``. Cancelling the asyncio task cancels the native
+request through the shared cancellation scope (including blocking body reads).
+Headers and cookies are shared with the underlying synchronous session.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 from typing import Any, Optional
 
 from .diagnose import DEFAULT_DIAGNOSE_URL, Diagnosis
 from .models import Response
-from .session import CookieJar, Session
+from .session import CookieJar, Session, _CancelScope
 
 __all__ = ["AsyncSession"]
 
@@ -89,7 +91,31 @@ class AsyncSession:
 
     # -- requests -----------------------------------------------------
     async def request(self, method: str, url: str, **kwargs: Any) -> Response:
-        return await asyncio.to_thread(self._session.request, method, url, **kwargs)
+        # Cancelling the asyncio task aborts the native request (and any
+        # blocking response-body read) instead of leaving it running in the
+        # worker thread.
+        scope = _CancelScope()
+        kwargs["_cancel_scope"] = scope
+        loop = asyncio.get_running_loop()
+        call = functools.partial(self._session.request, method, url, **kwargs)
+        future = loop.run_in_executor(None, call)
+
+        def _consume(fut: "asyncio.Future[Any]") -> None:
+            # If the coroutine was cancelled, its worker may still finish
+            # later with a DamnedCancelled; retrieve it so asyncio does not
+            # log "exception was never retrieved".
+            try:
+                if not fut.cancelled():
+                    fut.exception()
+            except BaseException:
+                pass
+
+        future.add_done_callback(_consume)
+        try:
+            return await future
+        except asyncio.CancelledError:
+            scope.cancel()
+            raise
 
     async def get(self, url: str, **kwargs: Any) -> Response:
         return await self.request("GET", url, **kwargs)

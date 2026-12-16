@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprueba si los perfiles de tlsforge pasan challenges de Cloudflare.
+"""Comprueba si los perfiles de damned pasan challenges de Cloudflare.
 
 Prueba una lista de endpoints públicos con cada perfil y resume, por
 perfil/endpoint: status HTTP, tiempo, veredicto heurístico (PASSED / CHALLENGE /
@@ -11,7 +11,7 @@ Ejemplos:
     python scripts/cloudflare_check.py --profiles chrome_133,firefox_148
     python scripts/cloudflare_check.py --timeout 10 --json /tmp/cf.json
 
-Sin dependencias externas. Si falta ``tlsforge`` sale con código 2 y un mensaje
+Sin dependencias externas. Si falta ``damned`` sale con código 2 y un mensaje
 claro (sin traceback).
 
 Nota: ``https://nowsecure.nl`` es el endpoint de referencia (200 sin "Just a
@@ -105,7 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="cloudflare_check.py",
         description=(
             "Prueba endpoints con challenge de Cloudflare usando los perfiles "
-            "de tlsforge y resume el resultado."
+            "de damned y resume el resultado."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
@@ -175,12 +175,12 @@ def _short_error(exc: BaseException, limit: int = 160) -> str:
     return "%s: %s" % (type(exc).__name__, text)
 
 
-def _new_session(tlsforge, profile: str, timeout: float):
+def _new_session(damned, profile: str, timeout: float):
     try:
-        return tlsforge.Session(impersonate=profile, timeout=timeout)
+        return damned.Session(impersonate=profile, timeout=timeout)
     except TypeError:
         # Firmas antiguas: sin timeout.
-        return tlsforge.Session(impersonate=profile)
+        return damned.Session(impersonate=profile)
 
 
 def classify(status, text: str, kind: str) -> tuple[str, str]:
@@ -222,7 +222,7 @@ def classify(status, text: str, kind: str) -> tuple[str, str]:
 
 
 def run_profile(
-    tlsforge,
+    damned,
     profile: str,
     endpoints: list[dict],
     timeout: float,
@@ -231,7 +231,7 @@ def run_profile(
 ) -> list[dict]:
     # Si esto falla (perfil inexistente, .so ausente) lo maneja main(): un
     # unico aviso claro en vez de una fila ERROR por endpoint.
-    session = _new_session(tlsforge, profile, timeout)
+    session = _new_session(damned, profile, timeout)
 
     results = []
     try:
@@ -304,10 +304,10 @@ def main(argv=None) -> int:
         return 2
 
     try:
-        tlsforge = core.import_tlsforge()
+        damned = core.import_damned()
     except core.TlsforgeUnavailable as exc:
         print("error: %s" % exc, file=sys.stderr)
-        print(core.tlsforge_hint(), file=sys.stderr)
+        print(core.damned_hint(), file=sys.stderr)
         return 2
 
     print(
@@ -325,7 +325,7 @@ def main(argv=None) -> int:
             print("probando %s ..." % profile, file=sys.stderr, flush=True)
             try:
                 results = run_profile(
-                    tlsforge,
+                    damned,
                     profile,
                     endpoints,
                     args.timeout,
@@ -349,7 +349,7 @@ def main(argv=None) -> int:
                     failures += 1
     except core.TlsforgeUnavailable as exc:
         print("\nerror: %s" % exc, file=sys.stderr)
-        print(core.tlsforge_hint(), file=sys.stderr)
+        print(core.damned_hint(), file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         print("\ninterrumpido", file=sys.stderr)
@@ -357,11 +357,11 @@ def main(argv=None) -> int:
 
     if not all_results:
         print(
-            "\nno se pudo ejecutar ningun perfil; revisa la configuracion de tlsforge.",
+            "\nno se pudo ejecutar ningun perfil; revisa la configuracion de damned.",
             file=sys.stderr,
         )
         if any(core.looks_like_missing_library(msg) for msg in setup_errors):
-            print(core.tlsforge_hint(), file=sys.stderr)
+            print(core.damned_hint(), file=sys.stderr)
         return 2
 
     print()

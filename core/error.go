@@ -53,8 +53,13 @@ func classify(err error, rawURL string) *Error {
 	}
 
 	var netErr net.Error
+	lowerMsg := strings.ToLower(msg)
 	switch {
-	case errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()):
+	case errors.Is(err, context.Canceled):
+		kind = "cancelled"
+	case errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout()) ||
+		strings.Contains(lowerMsg, "timeout"):
 		kind = "timeout"
 	case strings.Contains(msg, "no such host"):
 		kind = "connect"

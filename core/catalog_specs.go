@@ -9,7 +9,7 @@ import (
 
 // ClientHelloSpec builders for owned profiles.  Values come from captures of
 // current browsers (curl_cffi 0.17 / real browser transcripts) and are checked
-// by the baselines in python/tlsforge/_data/baselines.
+// by the baselines in python/damned/_data/baselines.
 
 func customHello(client, version string, spec func() (tls.ClientHelloSpec, error)) tls.ClientHelloID {
 	return tls.ClientHelloID{

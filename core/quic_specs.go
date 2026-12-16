@@ -9,7 +9,7 @@ import (
 	tls "github.com/bogdanfinn/utls"
 	"github.com/bogdanfinn/utls/dicttls"
 
-	"tlsforge/internal/legacyprofiles/trust_anchors"
+	"damned/internal/legacyprofiles/trust_anchors"
 )
 
 // QUIC / HTTP/3 ClientHello and transport parameter profiles.
@@ -48,7 +48,7 @@ const (
 func randomBytes(n int) []byte {
 	b := make([]byte, n)
 	if _, err := rand.Read(b); err != nil {
-		panic("tlsforge: crypto/rand failed: " + err.Error())
+		panic("damned: crypto/rand failed: " + err.Error())
 	}
 	return b
 }
@@ -57,7 +57,7 @@ func randomBytes(n int) []byte {
 func randomUint32() uint32 {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
-		panic("tlsforge: crypto/rand failed: " + err.Error())
+		panic("damned: crypto/rand failed: " + err.Error())
 	}
 	return binary.BigEndian.Uint32(b[:])
 }
@@ -75,7 +75,7 @@ func greaseVersion() uint32 {
 
 func randomBytesInto(b []byte) {
 	if _, err := rand.Read(b); err != nil {
-		panic("tlsforge: crypto/rand failed: " + err.Error())
+		panic("damned: crypto/rand failed: " + err.Error())
 	}
 }
 

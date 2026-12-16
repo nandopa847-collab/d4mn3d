@@ -1,11 +1,17 @@
-# tlsforge
+<p align="center">
+  <img src="assets/logo.png" alt="D4MN3D" width="360">
+</p>
+
+# D4MN3D
+
+El proyecto se llama **D4MN3D**; el paquete Python se llama `damned`.
 
 Cliente HTTP que se hace pasar por un navegador de verdad: no solo cambia el
 `User-Agent`, también la **huella TLS** (JA3/JA4) y la **huella HTTP/2**. Eso es lo
 que miran Cloudflare, Akamai, DataDome y PerimeterX para decidir si eres un bot.
 
 ```python
-from tlsforge import Session
+from damned import Session
 
 with Session(impersonate="chrome_155") as s:
     r = s.get("https://tls.peet.ws/api/all")
@@ -20,7 +26,7 @@ otra lista de cifrados, otro orden, otras extensiones y otro fingerprint HTTP/2.
 Un sitio protegido compara eso contra el navegador que dices ser; si no coincide,
 te bloquea aunque las cabeceras estén perfectas.
 
-`tlsforge` replica las tres capas a la vez:
+D4MN3D replica las tres capas a la vez:
 
 | Capa | Qué se imita |
 |---|---|
@@ -39,7 +45,7 @@ fingerprint que Chrome).
 ```
 Python (Session / AsyncSession)   ← API que usas
         │ ctypes
-libtlsforge.so                    ← ABI C plana
+libdamned.so                    ← ABI C plana
         │
 bridge/  (Go, c-shared)           ← JSON entra, bytes salen
         │
@@ -53,13 +59,13 @@ Go visible.
 
 ## Instalación (desde el código)
 
-`tlsforge` todavía no está en PyPI: se instala desde el repositorio. Necesitas
+`damned` todavía no está en PyPI: se instala desde el repositorio. Necesitas
 Go 1.27+ con cgo y un compilador C (gcc/clang); el paquete Python no tiene
 dependencias fuera de la stdlib.
 
 ```bash
-git clone <url-del-repo> tlsforge && cd tlsforge
-./scripts/build.sh          # compila dist/libtlsforge.so y lo copia a python/tlsforge/_lib/
+git clone <url-del-repo> d4mn3d && cd d4mn3d
+./scripts/build.sh          # compila dist/libdamned.so y lo copia a python/damned/_lib/
 pip install ./python        # o: pip install -e python
 ```
 
@@ -68,8 +74,8 @@ El `.so` se compila una vez y se puede empaquetar junto al paquete. En
 
 ## Perfiles
 
-tlsforge mantiene su propio catálogo de huellas en `core/catalog.go`, contrastado
-con capturas reales y baselines empaquetados en `python/tlsforge/_data/baselines/`:
+D4MN3D mantiene su propio catálogo de huellas en `core/catalog.go`, contrastado
+con capturas reales y baselines empaquetados en `python/damned/_data/baselines/`:
 
 ```
 chrome_155
@@ -95,7 +101,7 @@ estilo curl_cffi (`chrome155`, `safari27_2`).
 ## Compatible con curl_cffi (y un poco más)
 
 ```python
-from tlsforge import requests          # misma forma que `from curl_cffi import requests`
+from damned import requests          # misma forma que `from curl_cffi import requests`
 
 r = requests.get("https://tls.peet.ws/api/all", impersonate="chrome")
 print(r.json()["tls"]["ja3_hash"])
@@ -120,7 +126,7 @@ print(r.json()["tls"]["ja3_hash"])
 
 ## HTTP/3 (QUIC)
 
-`tlsforge` incluye un motor QUIC/HTTP/3 con el fingerprint de cada familia:
+D4MN3D incluye un motor QUIC/HTTP/3 con el fingerprint de cada familia:
 ClientHello QUIC (cifrados, extensiones, ALPS, ECH GREASE, keyshares, ALPN
 `h3`), parametros de transporte (ventanas, limites de streams, SCID, version
 information, GREASE TP) y frames HTTP/3 (SETTINGS, orden, GREASE control frame,
@@ -129,7 +135,7 @@ Safari usa un juego conservador documentado en `core/h3_specs.go` y
 `SPEC.md`.
 
 ```python
-from tlsforge import Session
+from damned import Session
 
 # Preferir HTTP/3; si el servidor/proxy no habla QUIC, cae a HTTP/2 -> HTTP/1.1
 with Session(impersonate="chrome_155", http_version="3") as s:
@@ -168,12 +174,12 @@ Hay dos capas distintas:
    cliente HTTP puro lo hace, ni `curl_cffi` ni `primp`. Quien te lo vende
    (FlareSolverr, 2Captcha, CapSolver) usa un navegador o un solver aparte.
 
-`tlsforge` no finge resolverlo. Expone un **hook**: si le pasas un `solver`, en
+D4MN3D no finge resolverlo. Expone un **hook**: si le pasas un `solver`, en
 cuanto detecta un reto le entrega el `Challenge`, instala las cookies que
 devuelva y reintenta **una sola vez**.
 
 ```python
-from tlsforge import Session
+from damned import Session
 
 def solver(challenge):
     # Aquí llamas a tu servicio: 2Captcha, CapSolver, tu navegador headless...
@@ -219,18 +225,23 @@ nota; el resto de capas (JA4, TLS, HTTP/2, cabeceras) sí se exige. También hay
 
 - [x] Arquitectura y contratos entre capas (`SPEC.md`, `CONTRACTS.md`)
 - [x] Motor Go (`core/`): TLS utls + HTTP/1.1 y HTTP/2 fhttp
-- [x] Puente C (`bridge/`): ABI plana `tf_*`, handles numéricos
+- [x] Puente C (`bridge/`): ABI plana `damned_*`, handles numéricos
 - [x] Paquete Python (`python/`): `Session`, `AsyncSession`, jar, solver hook
 - [x] Verificación de fingerprints contra `tls.peet.ws` (`tests/` + baselines)
 - [x] API requests-like: multipart, auth, cookies, redirecciones con `history`,
-  reintentos, `tlsforge.requests` estilo curl_cffi
+  reintentos, `damned.requests` estilo curl_cffi
+- [x] Multipart por streaming (64 KiB), cuerpos grandes sin cargar el archivo
+  entero, replay en 307/308 solo para fuentes seekable
+- [x] Timeouts finos: connect separado, inactividad de cabeceras y timeout
+  ocioso por lectura de cuerpo; `cancel_event` sincrónico y cancelación async
+- [x] Rotación round-robin de proxies (lista por sesión o por petición)
 - [x] `Session.diagnose()` con baselines empaquetados y reglas por navegador
 - [x] Persistencia de cookies (`cookies.txt`, estilo curl) y `verify=<ruta CA>`
-- [x] Pruebas: `go test ./core/`, 131 tests Python con `.so` falso, 32 tests
+- [x] Pruebas: `go test ./core/`, 143 tests Python con `.so` falso, 43 tests
   locales de integración sin red y tests de red (fingerprints + HTTP/3)
 - [x] HTTP/3 (QUIC) con fingerprint de transporte por perfil — fase F2
-- [ ] Multipart por streaming y proxies con rotación — fase F2
-- [ ] Empaquetado en wheels y publicación en PyPI — fase F3
+- [ ] MASQUE/CONNECT-UDP para HTTP/3 real sobre proxies `http://`/`https://`
+- [ ] Empaquetado en wheels manylinux y publicación en PyPI — fase F3
 
 ## Licencia y contribución
 

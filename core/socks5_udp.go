@@ -4,12 +4,12 @@ package core
 //
 // Adapted from github.com/bogdanfinn/tls-client@v1.18.1/socks5_udp.go
 // (Copyright (c) 2023, Bogdan Finn; BSD-3-Clause).  The adaptation keeps only
-// the protocol pieces tlsforge needs and wires them to the Session proxy URL.
+// the protocol pieces damned needs and wires them to the Session proxy URL.
 //
 // Not every SOCKS5 proxy implements UDP ASSOCIATE; many only support TCP
 // CONNECT.  When the proxy rejects the command, HTTP/3 is unavailable over
 // that proxy.  Callers must never fall back to sending UDP directly: the
-// tlsforge router either retries the request over HTTP/2/HTTP/1.1 through the
+// damned router either retries the request over HTTP/2/HTTP/1.1 through the
 // same proxy's TCP CONNECT path, or fails in strict HTTP/3-only mode.
 
 import (

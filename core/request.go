@@ -43,8 +43,18 @@ func toH2Priorities(in []HTTP2Priority) []fhttp2.Priority {
 	return out
 }
 
-// Do performs one request. It is safe to call from several goroutines.
-func (s *Session) Do(req Request) (resp *Response, err error) {
+// Do performs one request with a background context.
+func (s *Session) Do(req Request) (*Response, error) {
+	return s.DoContext(context.Background(), req)
+}
+
+// DoContext performs one request. Cancelling ctx aborts it (including body
+// reads); a per-request read timeout is applied to response headers and to
+// each body read, while the connect timeout covers dialing and TLS.
+func (s *Session) DoContext(parent context.Context, req Request) (resp *Response, err error) {
+	if parent == nil {
+		parent = context.Background()
+	}
 	defer func() {
 		if r := recover(); r != nil {
 			resp = nil
@@ -62,7 +72,7 @@ func (s *Session) Do(req Request) (resp *Response, err error) {
 		}
 		defer clone.Close()
 		req.Proxy = ""
-		return clone.Do(req)
+		return clone.DoContext(parent, req)
 	}
 
 	rawURL := strings.TrimSpace(req.URL)
@@ -90,23 +100,39 @@ func (s *Session) Do(req Request) (resp *Response, err error) {
 		}
 	}
 
-	var reader io.Reader
-	if body != nil {
-		reader = bytes.NewReader(body)
-	}
-
 	timeout := s.timeout
 	if req.TimeoutMS > 0 {
 		timeout = time.Duration(req.TimeoutMS) * time.Millisecond
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	connectTimeout := s.connectTimeout
+	if req.ConnectTimeoutMS > 0 {
+		connectTimeout = time.Duration(req.ConnectTimeoutMS) * time.Millisecond
+	}
+	parent = withConnectTimeout(parent, connectTimeout)
+	ctx, cancel := context.WithCancel(parent)
+	control := newRequestControl(parent, cancel, timeout)
+
+	var reader io.Reader
+	if req.BodyStream != nil {
+		reader = &progressReader{rc: req.BodyStream, onRead: control.touch}
+	} else if body != nil {
+		reader = &progressReader{rc: io.NopCloser(bytes.NewReader(body)), onRead: control.touch}
+	}
 
 	freq, rerr := fhttp.NewRequestWithContext(ctx, method, rawURL, reader)
 	if rerr != nil {
+		control.stopHeaderTimer()
 		cancel()
 		return nil, &Error{Kind: "invalid_url", Msg: rerr.Error(), URL: rawURL}
 	}
-	if body != nil {
+	if req.BodyStream != nil {
+		// Streaming upload: ContentLength 0 means unknown/chunked. It cannot
+		// be replayed, so GetBody stays nil.
+		freq.ContentLength = req.ContentLength
+		if freq.ContentLength <= 0 {
+			freq.ContentLength = -1
+		}
+	} else if body != nil {
 		freq.ContentLength = int64(len(body))
 		freq.GetBody = func() (io.ReadCloser, error) {
 			return io.NopCloser(bytes.NewReader(body)), nil
@@ -133,13 +159,19 @@ func (s *Session) Do(req Request) (resp *Response, err error) {
 	}
 
 	hresp, herr := client.Do(freq)
+	control.stopHeaderTimer()
 	if herr != nil {
 		cancel()
-		return nil, classify(herr, rawURL)
+		if control.timedOut.Load() {
+			return nil, control.timeoutError("response headers not received in time", herr)
+		}
+		return nil, control.localError(herr, rawURL)
 	}
 
-	// The body keeps the context (and its deadline) alive until closed.
-	bodyRC := &cancelOnClose{ReadCloser: hresp.Body, cancel: cancel}
+	// The body keeps the context alive until closed; each read gets its own
+	// idle timeout so a long download is fine as long as chunks keep arriving.
+	bodyRC := io.ReadCloser(&cancelOnClose{ReadCloser: hresp.Body, cancel: cancel})
+	bodyRC = &idleTimeoutBody{rc: bodyRC, timeout: timeout, control: control, rawURL: rawURL}
 
 	encoding := headerGet(hresp.Header, "content-encoding")
 	size := hresp.ContentLength

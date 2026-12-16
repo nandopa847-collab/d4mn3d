@@ -6,12 +6,12 @@ import time
 
 import pytest
 
-from tlsforge.cookies import (
+from damned.cookies import (
     CookieJar,
     parse_cookie_date,
     parse_set_cookie,
 )
-from tlsforge.models import Response
+from damned.models import Response
 
 
 def _set(jar: CookieJar, header: str, url: str = "https://example.com/") -> bool:

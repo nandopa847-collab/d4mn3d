@@ -1,28 +1,39 @@
 """End-to-end tests of the Python API against the local echo server.
 
-They use the real ``libtlsforge.so`` (no external network), so they are skipped
-unless ``TLSFORGE_LIB`` points at a built library.
+They use the real ``libdamned.so`` (no external network), so they are skipped
+unless ``DAMNED_LIB`` points at a built library.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import io
 import os
+import socket
 import threading
+import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
 import echo_server
 
-LIB = os.environ.get("TLSFORGE_LIB", "")
+LIB = os.environ.get("DAMNED_LIB", "")
 pytestmark = pytest.mark.skipif(
     not LIB or not Path(LIB).is_file(),
-    reason="libtlsforge.so no compilada (exporta TLSFORGE_LIB)",
+    reason="libdamned.so no compilada (exporta DAMNED_LIB)",
 )
 
-from tlsforge import Session  # noqa: E402
-from tlsforge import requests as tf_requests  # noqa: E402
+from damned import (  # noqa: E402
+    AsyncSession,
+    Session,
+    DamnedCancelled,
+    DamnedError,
+    DamnedTimeout,
+)
+from damned import requests as damned_requests  # noqa: E402
 
 
 @pytest.fixture()
@@ -147,7 +158,7 @@ def test_basic_auth_header(base_url) -> None:
 
 
 def test_curl_style_profile_names(base_url) -> None:
-    # curl_cffi spells it "chrome120"; tlsforge resolves both forms.
+    # curl_cffi spells it "chrome120"; damned resolves both forms.
     with Session(impersonate="chrome120", timeout=10) as session:
         payload = session.get(base_url + "/echo").json()
 
@@ -166,7 +177,7 @@ def test_disable_default_headers(base_url) -> None:
 
 
 def test_requests_facade(base_url) -> None:
-    response = tf_requests.get(base_url + "/echo", impersonate="firefox_148")
+    response = damned_requests.get(base_url + "/echo", impersonate="firefox_148")
     payload = response.json()
 
     assert response.status_code == 200
@@ -237,7 +248,7 @@ def test_diagnose_against_local_peet_compatible_server() -> None:
     import json
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-    from tlsforge.diagnose import normalize_peet
+    from damned.diagnose import normalize_peet
 
     fixture = Path(__file__).resolve().parent / "fixtures" / "peet_all_example.json"
     payload = json.loads(fixture.read_text(encoding="utf-8"))
@@ -295,3 +306,354 @@ def test_session_headers_mutation_and_content(base_url) -> None:
     # The content-type header the user supplied overrides any session default
     # and sits where Chrome puts it, not appended at the end.
     assert _header_values(second, "content-type") == ["text/plain"]
+
+
+class _LazyUpload:
+    """Non-seekable file-like source that records the read sizes."""
+
+    def __init__(self, data: bytes, fail_after=None) -> None:
+        self.data = data
+        self.pos = 0
+        self.max_read = 0
+        self.fail_after = fail_after
+
+    def read(self, size: int = -1) -> bytes:
+        if self.fail_after is not None and self.pos >= self.fail_after:
+            raise OSError("source exploded")
+        if size is None or size < 0:
+            size = len(self.data) - self.pos
+        if self.fail_after is not None:
+            size = min(size, max(0, self.fail_after - self.pos))
+        self.max_read = max(self.max_read, size)
+        chunk = self.data[self.pos : self.pos + size]
+        self.pos += len(chunk)
+        return chunk
+
+
+def _payload_headers(payload: dict) -> dict:
+    return {name.lower(): value for name, value in payload["headers"]}
+
+
+def test_streaming_multipart_large_non_seekable_upload(base_url) -> None:
+    data = (b"0123456789abcdef" * 64) * 512  # 512 KiB
+    source = _LazyUpload(data)
+    with Session(impersonate="chrome_155", timeout=15) as session:
+        response = session.post(
+            base_url + "/echo",
+            data={"field": "value"},
+            files={"upload": ("big.bin", source, "application/octet-stream")},
+        )
+        payload = response.json()
+
+    body = base64.b64decode(payload["body_b64"])
+    assert payload["method"] == "POST"
+    assert data in body
+    assert body.count(data) == 1
+    assert b'name="field"' in body and b"value" in body
+    assert b'filename="big.bin"' in body
+    assert 0 < source.max_read <= 64 * 1024
+    headers = _payload_headers(payload)
+    assert headers["content-type"].startswith("multipart/form-data; boundary=")
+    assert headers.get("transfer-encoding", "").lower() == "chunked"
+    assert "content-length" not in headers
+
+
+def test_seekable_upload_replays_across_307_redirect(base_url) -> None:
+    data = b"redirected-payload-" * 4096
+    source = io.BytesIO(data)
+    target = quote("/echo", safe="")
+    with Session(impersonate="chrome_155", timeout=15) as session:
+        response = session.post(
+            base_url + "/redirect-to?to=" + target,
+            files={"upload": ("replay.bin", source, "application/octet-stream")},
+        )
+        payload = response.json()
+
+    assert response.status_code == 200
+    assert [hop.status_code for hop in response.history] == [307]
+    assert payload["path_only"] == "/echo"
+    body = base64.b64decode(payload["body_b64"])
+    assert data in body and body.count(data) == 1
+    headers = _payload_headers(payload)
+    assert int(headers["content-length"]) == len(body)
+
+
+def test_non_seekable_upload_is_not_replayed_on_redirect(base_url) -> None:
+    source = _LazyUpload(b"x" * 1000)
+    target = quote("/echo", safe="")
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        with pytest.raises(DamnedError, match="non-seekable"):
+            session.post(
+                base_url + "/redirect-to?to=" + target,
+                files={"upload": ("once.bin", source, "application/octet-stream")},
+            )
+
+
+def test_upload_source_error_is_reported(base_url) -> None:
+    source = _LazyUpload(b"y" * 400_000, fail_after=150_000)
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        with pytest.raises(DamnedError) as caught:
+            session.post(
+                base_url + "/echo",
+                files={"upload": ("broken.bin", source, "application/octet-stream")},
+            )
+    assert "source exploded" in str(caught.value)
+
+
+def test_upload_source_error_before_request_starts_is_not_lost(base_url) -> None:
+    # The producer thread can fail before damned_request looks up the upload
+    # handle; the error must still reach the caller instead of becoming an
+    # "unknown body_upload handle" error.
+    for _ in range(8):
+        source = _LazyUpload(b"y" * 100, fail_after=0)
+        with Session(impersonate="chrome_155", timeout=10) as session:
+            with pytest.raises(DamnedError) as caught:
+                session.post(
+                    base_url + "/echo",
+                    files={"upload": ("broken.bin", source, "application/octet-stream")},
+                )
+        assert "source exploded" in str(caught.value)
+
+
+# ---------------------------------------------------------------------------
+# timeouts and cancellation (local servers, no external network)
+# ---------------------------------------------------------------------------
+@pytest.fixture()
+def slow_server():
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    state = {"entered": threading.Event(), "release": threading.Event()}
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt, *args):  # noqa: A003
+            pass
+
+        def _dispatch(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path in ("/stall-upload", "/slow-headers"):
+                state["entered"].set()
+                state["release"].wait(10)
+                try:
+                    body = b"ok"
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    if self.command != "HEAD":
+                        self.wfile.write(body)
+                except OSError:
+                    pass
+                return
+            if path == "/slow-body":
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", "2")
+                    self.end_headers()
+                    self.wfile.flush()
+                except OSError:
+                    return
+                state["entered"].set()
+                state["release"].wait(10)
+                try:
+                    self.wfile.write(b"ok")
+                except OSError:
+                    pass
+                return
+            if path == "/trickle":
+                body = b"abcdef"
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    for index in range(0, len(body), 2):
+                        self.wfile.write(body[index : index + 2])
+                        self.wfile.flush()
+                        if index + 2 < len(body):
+                            time.sleep(0.15)
+                except OSError:
+                    pass
+                return
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        do_GET = _dispatch
+        do_POST = _dispatch
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    try:
+        yield "http://%s:%s" % (host, port), state
+    finally:
+        state["release"].set()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_read_timeout_for_slow_headers_and_stalled_body(slow_server) -> None:
+    base, _state = slow_server
+    with Session(impersonate="chrome_155", timeout=(1.0, 5.0)) as session:
+        started = time.monotonic()
+        with pytest.raises(DamnedTimeout) as headers_error:
+            session.get(base + "/slow-headers", timeout=(1.0, 0.3))
+        headers_elapsed = time.monotonic() - started
+        assert headers_error.value.kind == "timeout"
+        assert headers_error.value.message == "response headers not received in time"
+        assert 0.2 <= headers_elapsed < 1.5
+
+        started = time.monotonic()
+        with pytest.raises(DamnedTimeout) as body_error:
+            session.get(base + "/slow-body", timeout=(1.0, 0.3))
+        body_elapsed = time.monotonic() - started
+        assert body_error.value.kind == "timeout"
+        assert body_error.value.message == "body read timed out"
+        assert 0.2 <= body_elapsed < 1.5
+
+
+def test_body_read_timeout_is_idle_based_not_total(slow_server) -> None:
+    base, _state = slow_server
+    with Session(impersonate="chrome_155", timeout=10.0) as session:
+        response = session.get(base + "/trickle", timeout=(1.0, 0.4))
+    # The transfer takes longer than 0.4s in total but no single read stalls.
+    assert response.status_code == 200
+    assert response.content == b"abcdef"
+
+
+def test_connect_timeout_covers_stalled_proxy_connect() -> None:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    accepted: list = []
+    release = threading.Event()
+
+    def accept_once() -> None:
+        try:
+            conn, _addr = listener.accept()
+            accepted.append(conn)
+            conn.recv(4096)
+            release.wait(5)
+        except OSError:
+            pass
+
+    thread = threading.Thread(target=accept_once, daemon=True)
+    thread.start()
+    port = listener.getsockname()[1]
+    try:
+        with Session(
+            impersonate="chrome_155",
+            proxy="http://127.0.0.1:%d" % port,
+            timeout=(0.3, 5.0),
+        ) as session:
+            started = time.monotonic()
+            with pytest.raises(DamnedTimeout) as caught:
+                session.get("https://example.test/")
+            elapsed = time.monotonic() - started
+        assert caught.value.kind == "timeout"
+        assert elapsed < 1.5
+    finally:
+        release.set()
+        for conn in accepted:
+            try:
+                conn.close()
+            except OSError:
+                pass
+        listener.close()
+        thread.join(timeout=2)
+
+
+def test_cancel_event_aborts_slow_headers_and_body(slow_server) -> None:
+    base, state = slow_server
+    with Session(impersonate="chrome_155", timeout=10.0) as session:
+        for path in ("/slow-headers", "/slow-body"):
+            state["entered"].clear()
+            cancel_event = threading.Event()
+            outcome: dict = {}
+
+            def call(target=path, event=cancel_event, result=outcome) -> None:
+                started = time.monotonic()
+                try:
+                    session.get(base + target, cancel_event=event)
+                    result["result"] = "ok"
+                except BaseException as exc:  # noqa: BLE001
+                    result["error"] = exc
+                    result["elapsed"] = time.monotonic() - started
+
+            worker = threading.Thread(target=call)
+            worker.start()
+            assert state["entered"].wait(2.0)
+            cancel_event.set()
+            worker.join(3.0)
+            assert not worker.is_alive(), path
+            assert isinstance(outcome.get("error"), DamnedCancelled), outcome
+            assert outcome["error"].kind == "cancelled"
+            assert outcome["elapsed"] < 1.0
+
+
+def test_cancel_event_aborts_stalled_upload_and_stops_producer(slow_server) -> None:
+    base, state = slow_server
+    source = _LazyUpload(b"z" * (4 * 1024 * 1024))
+    cancel_event = threading.Event()
+    outcome: dict = {}
+
+    def call() -> None:
+        try:
+            with Session(impersonate="chrome_155", timeout=10.0) as session:
+                session.post(
+                    base + "/stall-upload",
+                    files={"upload": ("big.bin", source)},
+                    cancel_event=cancel_event,
+                )
+            outcome["result"] = "ok"
+        except BaseException as exc:  # noqa: BLE001
+            outcome["error"] = exc
+
+    worker = threading.Thread(target=call)
+    worker.start()
+    assert state["entered"].wait(2.0)
+    cancel_event.set()
+    worker.join(3.0)
+    assert not worker.is_alive()
+    assert isinstance(outcome.get("error"), DamnedCancelled), outcome
+
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        if not any(
+            thread.name == "damned-upload" and thread.is_alive()
+            for thread in threading.enumerate()
+        ):
+            break
+        time.sleep(0.02)
+    assert not any(
+        thread.name == "damned-upload" and thread.is_alive()
+        for thread in threading.enumerate()
+    )
+
+
+def test_async_session_task_cancel_aborts_request(slow_server) -> None:
+    base, state = slow_server
+
+    async def run() -> None:
+        async with AsyncSession(impersonate="chrome_155", timeout=10.0) as session:
+            task = asyncio.create_task(session.get(base + "/slow-headers"))
+            deadline = time.monotonic() + 2.0
+            while not state["entered"].is_set() and time.monotonic() < deadline:
+                await asyncio.sleep(0.02)
+            assert state["entered"].is_set()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            # The underlying session remains usable after the cancelled call.
+            response = await session.get(base + "/ok")
+            assert response.status_code == 200
+            assert response.content == b"ok"
+
+    asyncio.run(run())

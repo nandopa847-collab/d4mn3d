@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Genera y compara el baseline de fingerprint de un perfil de tlsforge.
+"""Genera y compara el baseline de fingerprint de un perfil de damned.
 
 Ejemplos:
 
@@ -20,7 +20,7 @@ Salida: tabla legible por stdout y, con ``--out``, un JSON normalizado.
 Códigos de salida:
     0  todo OK (o baseline generado)
     1  hay DIFF en algún campo crítico al comparar
-    2  falta tlsforge, fallo de red o respuesta con formato inesperado
+    2  falta damned, fallo de red o respuesta con formato inesperado
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="fingerprint_report.py",
         description=(
-            "Extrae el fingerprint TLS/HTTP2 de un perfil de tlsforge desde "
+            "Extrae el fingerprint TLS/HTTP2 de un perfil de damned desde "
             "tls.peet.ws, lo imprime y opcionalmente lo guarda o compara."
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -108,7 +108,7 @@ def main(argv=None) -> int:
         )
     except core.TlsforgeUnavailable as exc:
         print("error: %s" % exc, file=sys.stderr)
-        print(core.tlsforge_hint(), file=sys.stderr)
+        print(core.damned_hint(), file=sys.stderr)
         return 2
     except Exception as exc:  # red, TLS, timeout, .so roto...
         name = type(exc).__name__
@@ -116,7 +116,7 @@ def main(argv=None) -> int:
         print("error: la peticion fallo (%s): %s" % (name, message), file=sys.stderr)
         if core.looks_like_missing_library(message):
             if "build it with" not in message.lower():
-                print(core.tlsforge_hint(), file=sys.stderr)
+                print(core.damned_hint(), file=sys.stderr)
         else:
             print(
                 "  comprueba que el perfil '%s' existe y que hay red hacia %s"
