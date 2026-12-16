@@ -98,6 +98,7 @@ def test_get_basic() -> None:
         assert response.http_version == "HTTP/2.0"
         assert response.conn_info["tls_version"] == "TLS 1.3"
         assert response.conn_info["alpn"] == "h2"
+        assert response.conn_info["ech"] is False
 
 
 def test_response_headers_are_case_insensitive_and_multi_value() -> None:

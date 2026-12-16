@@ -271,6 +271,11 @@ func (t *Transport) doRoundTripOpt(req *http.Request, opt RoundTripOpt, isRetrie
 			return nil, err
 		}
 
+		if errors.Is(err, quic.Err0RTTRejected) {
+			// The request can be retried at 1-RTT; this connection's early
+			// streams are unusable, so release it instead of leaking it.
+			_ = cl.Close()
+		}
 		t.removeClient(hostname)
 		req, err = canRetryRequest(err, req)
 		if err != nil {

@@ -51,8 +51,8 @@ func ExtensionFromID(id uint16) TLSExtension {
 		return &SessionTicketExtension{}
 	case ExtensionPreSharedKey:
 		return (PreSharedKeyExtension)(&FakePreSharedKeyExtension{}) // To use the result, caller needs further inspection to decide between Fake or Utls.
-	// case ExtensionEarlyData:
-	// 	return &EarlyDataExtension{}
+	case ExtensionEarlyData:
+		return &EarlyDataExtension{}
 	case ExtensionSupportedVersions:
 		return &SupportedVersionsExtension{}
 	// case ExtensionCookie:
@@ -993,6 +993,33 @@ const ssl_grease_last_index = ssl_grease_ticket_extension
 type UtlsGREASEExtension struct {
 	Value uint16
 	Body  []byte // in Chrome first grease has empty body, second grease has a single zero byte
+}
+
+// EarlyDataExtension implements the TLS 1.3 early_data extension (42).
+// It has an empty body and must precede pre_shared_key.
+type EarlyDataExtension struct{}
+
+func (e *EarlyDataExtension) writeToUConn(uc *UConn) error {
+	return nil
+}
+
+func (e *EarlyDataExtension) Len() int {
+	return 4
+}
+
+func (e *EarlyDataExtension) Read(b []byte) (int, error) {
+	if len(b) < e.Len() {
+		return 0, io.ErrShortBuffer
+	}
+	b[0] = byte(ExtensionEarlyData >> 8)
+	b[1] = byte(ExtensionEarlyData)
+	b[2] = 0
+	b[3] = 0
+	return e.Len(), io.EOF
+}
+
+func (e *EarlyDataExtension) Write(b []byte) (int, error) {
+	return len(b), nil
 }
 
 func (e *UtlsGREASEExtension) writeToUConn(uc *UConn) error {

@@ -25,6 +25,9 @@ class AsyncSession:
         headers: Any = None,
         http_version: str = "auto",
         solver: Any = None,
+        ech: bool = False,
+        doh: Optional[str] = None,
+        ech_config: Any = None,
         **kwargs: Any,
     ) -> None:
         self._session = Session(
@@ -35,6 +38,9 @@ class AsyncSession:
             headers=headers,
             http_version=http_version,
             solver=solver,
+            ech=ech,
+            doh=doh,
+            ech_config=ech_config,
             **kwargs,
         )
 

@@ -386,6 +386,8 @@ func (hs *clientHandshakeStateTLS13) processHelloRetryRequest() error {
 	// and utlsExtensionPadding are supposed to change
 	if hs.uconn != nil {
 		if hs.uconn.ClientHelloID.Str() != HelloGolang.Str() {
+			// A HelloRetryRequest always rejects early data (RFC 8446, 4.2.10).
+			hs.uconn.removeEarlyDataExtension()
 			keyShareExtFound := false
 			for _, ext := range hs.uconn.Extensions {
 				// new ks seems to be generated either way

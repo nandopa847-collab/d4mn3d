@@ -757,3 +757,61 @@ def test_async_session_task_cancel_aborts_request(slow_server) -> None:
             assert response.content == b"ok"
 
     asyncio.run(run())
+
+@pytest.fixture()
+def https_base():
+    import ssl
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    fixtures = Path(__file__).resolve().parent / "fixtures"
+    reused = []
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self):
+            reused.append(bool(self.connection.session_reused))
+            body = b"ok"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(
+        fixtures / "localhost-cert.pem", fixtures / "localhost-key.pem"
+    )
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    host, port = server.server_address[:2]
+    try:
+        yield "https://%s:%s" % (host, port), reused
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("profile", ["chrome_155", "firefox_155", "safari_26_0_1"])
+def test_tls_session_resumption(https_base, profile) -> None:
+    url, reused = https_base
+    with Session(
+        impersonate=profile, timeout=10, verify=False, http_version="1.1"
+    ) as session:
+        first = session.get(url + "/one")
+        second = session.get(url + "/two")
+        assert first.status_code == 200 and second.status_code == 200
+        assert first.conn_info["resumed"] is False
+        assert second.conn_info["resumed"] is True
+    with Session(
+        impersonate=profile, timeout=10, verify=False, http_version="1.1"
+    ) as fresh:
+        response = fresh.get(url + "/three")
+        assert response.conn_info["resumed"] is False
+    assert reused == [False, True, False]

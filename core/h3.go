@@ -21,6 +21,7 @@ type h3Dialer struct {
 
 	mu     sync.Mutex
 	active map[*h3Resources]struct{}
+	no0RTT map[string]bool
 	closed bool
 }
 
@@ -42,7 +43,23 @@ func (r *h3Resources) close() {
 }
 
 func newH3Dialer(s *Session) *h3Dialer {
-	return &h3Dialer{s: s, active: make(map[*h3Resources]struct{})}
+	return &h3Dialer{
+		s:      s,
+		active: make(map[*h3Resources]struct{}),
+		no0RTT: make(map[string]bool),
+	}
+}
+
+func (d *h3Dialer) disable0RTT(host string) {
+	d.mu.Lock()
+	d.no0RTT[strings.ToLower(host)] = true
+	d.mu.Unlock()
+}
+
+func (d *h3Dialer) zeroRTTDisabled(host string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.no0RTT[strings.ToLower(host)]
 }
 
 func (d *h3Dialer) add(res *h3Resources) bool {
@@ -125,7 +142,7 @@ func (d *h3Dialer) dialSocks5UDP(ctx context.Context, proxy *url.URL) (net.Packe
 	if port == "" {
 		port = "1080"
 	}
-	control, relayAddr, err := socks5UDPAssociate(ctx, net.JoinHostPort(host, port), socks5AuthFromURL(proxy), nil)
+	control, relayAddr, err := socks5UDPAssociate(ctx, net.JoinHostPort(host, port), socksAuthFromURL(proxy), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -145,8 +162,7 @@ func (d *h3Dialer) dialSocks5UDP(ctx context.Context, proxy *url.URL) (net.Packe
 
 func (d *h3Dialer) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
 	s := d.s
-	spec := s.profile.HTTP3
-	if spec == nil {
+	if s.profile.HTTP3 == nil {
 		return nil, &Error{Kind: "unknown", Msg: "http3: profile has no HTTP/3 fingerprint"}
 	}
 
@@ -159,7 +175,45 @@ func (d *h3Dialer) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cf
 		return nil, err
 	}
 
+	if echCfg := s.echConfigFor(ctx, host); len(echCfg) > 0 {
+		conn, err := d.dialWithECH(ctx, target, host, tlsCfg, cfg, echCfg)
+		if err == nil {
+			return conn, nil
+		}
+		var rej *tls.ECHRejectionError
+		if !errors.As(err, &rej) {
+			return nil, err
+		}
+		if validECHConfigList(rej.RetryConfigList) {
+			conn, retryErr := d.dialWithECH(ctx, target, host, tlsCfg, cfg, rej.RetryConfigList)
+			if retryErr == nil {
+				return conn, nil
+			}
+			if !errors.As(retryErr, &rej) {
+				return nil, retryErr
+			}
+		}
+		// ECH was rejected: fall through to the plain handshake.
+	}
+	return d.dialOnce(ctx, target, host, tlsCfg, cfg)
+}
+
+func (d *h3Dialer) dialWithECH(ctx context.Context, target *net.UDPAddr, host string, tlsCfg *tls.Config, cfg *quic.Config, echCfg []byte) (*quic.Conn, error) {
+	echTLS := tlsCfg.Clone()
+	echTLS.EncryptedClientHelloConfigList = echCfg
+	// Custom ECH ClientHellos cannot carry a resumption PSK.
+	echTLS.ClientSessionCache = nil
+	echTLS.OmitEmptyPsk = false
+	echTLS.AlwaysIncludePSK = false
+	return d.dialOnce(ctx, target, host, echTLS, cfg)
+}
+
+func (d *h3Dialer) dialOnce(ctx context.Context, target *net.UDPAddr, host string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+	s := d.s
+	spec := s.profile.HTTP3
+
 	var pc net.PacketConn
+	var err error
 	if s.proxyURL == nil {
 		udpConn, lerr := listenUDPFor(target.IP)
 		if lerr != nil {
@@ -208,7 +262,12 @@ func (d *h3Dialer) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cf
 	} else if dialCfg.HandshakeIdleTimeout <= 0 {
 		dialCfg.HandshakeIdleTimeout = s.connectTimeout
 	}
-	conn, err := tr.Dial(ctx, target, tlsCfg, &dialCfg)
+	var conn *quic.Conn
+	if d.zeroRTTDisabled(host) {
+		conn, err = tr.Dial(ctx, target, tlsCfg, &dialCfg)
+	} else {
+		conn, err = tr.DialEarly(ctx, target, tlsCfg, &dialCfg)
+	}
 	if err != nil {
 		d.release(res)
 		return nil, err
@@ -295,6 +354,9 @@ func (s *Session) buildH3Transport() error {
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: !s.verify,
 			RootCAs:            s.rootCAs,
+			ClientSessionCache: s.h3Cache,
+			OmitEmptyPsk:       true,
+			AlwaysIncludePSK:   true,
 		},
 		QUICConfig:              h3QuicConfig(s, p),
 		Dial:                    s.h3Dialer.dial,

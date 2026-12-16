@@ -30,6 +30,15 @@ func NewLocalCryptoError(tlsAlert uint8, err error) *TransportError {
 	}
 }
 
+// NewInternalError wraps a local handshake error as an internal TransportError
+// while keeping the original error reachable through errors.As.
+func NewInternalError(err error) *TransportError {
+	return &TransportError{
+		ErrorCode: InternalError,
+		error:     err,
+	}
+}
+
 func (e *TransportError) Error() string {
 	str := fmt.Sprintf("%s (%s)", e.ErrorCode.String(), getRole(e.Remote))
 	if e.FrameType != 0 {

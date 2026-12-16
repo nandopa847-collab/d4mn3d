@@ -157,6 +157,14 @@ func (s *Session) DoContext(parent context.Context, req Request) (resp *Response
 	client := s.clientFor(allow, max)
 
 	mode := s.requestMode(req.HTTPVersion)
+	usedAltSvc := false
+	if mode == "auto" {
+		if entry, ok := s.altSvcFor(parsed); ok {
+			mode = "3"
+			usedAltSvc = true
+			applyAltUsed(freq, entry.authority)
+		}
+	}
 	if mode != s.mode {
 		clone := *client
 		clone.Transport = &router{s: s, mode: mode}
@@ -167,11 +175,20 @@ func (s *Session) DoContext(parent context.Context, req Request) (resp *Response
 	control.stopHeaderTimer()
 	if herr != nil {
 		cancel()
+		if usedAltSvc {
+			s.altSvc.del(originOf(parsed))
+		}
 		if control.timedOut.Load() {
 			return nil, control.timeoutError("response headers not received in time", herr)
 		}
 		return nil, control.localError(herr, rawURL)
 	}
+	respURL := parsed
+	if hresp.Request != nil && hresp.Request.URL != nil {
+		respURL = hresp.Request.URL
+	}
+	s.recordAcceptCH(respURL, hresp.Header)
+	s.recordAltSvc(respURL, hresp.Header)
 
 	// The body keeps the context alive until closed.
 	bodyRC := io.ReadCloser(&cancelOnClose{ReadCloser: hresp.Body, cancel: cancel})
@@ -490,6 +507,8 @@ func connInfo(state *utls.ConnectionState) ConnInfo {
 		CipherSuite: utls.CipherSuiteName(state.CipherSuite),
 		ALPN:        state.NegotiatedProtocol,
 		ServerName:  state.ServerName,
+		Resumed:     state.DidResume,
+		ECH:         state.ECHAccepted,
 	}
 }
 

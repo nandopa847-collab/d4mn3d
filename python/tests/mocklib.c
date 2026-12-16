@@ -394,6 +394,8 @@ char *damned_response_meta(void *handle, long long *total) {
     cursor = meta_str(cursor, "example.test");
     cursor = meta_str(cursor, "771,4865-4866-4867,0-23-65281-10-11-35-16-5-51,29-23-24,0");
     cursor = meta_str(cursor, "mock");
+    *cursor++ = 0; /* resumed */
+    *cursor++ = 0; /* ech */
     if (flags & 2) {
         cursor = meta_str(cursor, response->error);
     }

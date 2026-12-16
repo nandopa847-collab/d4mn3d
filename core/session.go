@@ -3,6 +3,8 @@ package core
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +16,7 @@ import (
 
 	fhttp "github.com/bogdanfinn/fhttp"
 	fhttp2 "github.com/bogdanfinn/fhttp/http2"
+	"github.com/bogdanfinn/quic-go-utls"
 	"github.com/bogdanfinn/quic-go-utls/http3"
 	utls "github.com/bogdanfinn/utls"
 )
@@ -35,6 +38,12 @@ type SessionConfig struct {
 	DisableDefaultHeaders bool `json:"disable_default_headers"`
 	// CACertFile is an optional PEM bundle used instead of the system roots.
 	CACertFile string `json:"ca_cert"`
+	// ECH enables Encrypted Client Hello on profiles that offer it.
+	ECH bool `json:"ech"`
+	// DOH is the HTTPS endpoint used to resolve HTTPS/SVCB records.
+	DOH string `json:"doh"`
+	// ECHConfigB64 is an optional base64 ECHConfigList that skips DoH.
+	ECHConfigB64 string `json:"ech_config_b64"`
 }
 
 // Request is one HTTP call (CONTRACTS.md §1).
@@ -72,6 +81,10 @@ type ConnInfo struct {
 	JA3         string `json:"ja3"`
 	// Profile is the canonical profile name that dialed the connection.
 	Profile string `json:"profile"`
+	// Resumed is true when the handshake reused a cached PSK or ticket.
+	Resumed bool `json:"resumed"`
+	// ECH is true when Encrypted Client Hello was accepted by the server.
+	ECH bool `json:"ech"`
 }
 
 // Response is one HTTP response, body streamed.
@@ -95,6 +108,14 @@ type Session struct {
 	connectTimeout time.Duration
 	proxyURL       *url.URL
 	rootCAs        *x509.CertPool
+	tlsCache       utls.ClientSessionCache
+	h3Cache        utls.ClientSessionCache
+
+	ech           bool
+	dohURL        string
+	echConfigList []byte
+	echMu         sync.Mutex
+	echCache      map[string]echCacheEntry
 
 	headerOrder     []string
 	defaults        [][2]string
@@ -107,6 +128,8 @@ type Session struct {
 
 	acceptMu sync.Mutex
 	acceptCH map[string]map[string]bool // origin -> accepted client hint tokens
+
+	altSvc *altSvcCache // origin -> HTTP/3 alternative service
 
 	connStates sync.Map // host -> utls.ConnectionState (fhttp drops it with DialTLSContext)
 
@@ -200,6 +223,17 @@ func (s *Session) roundTripH3(req *fhttp.Request) (*fhttp.Response, error) {
 	}
 	hreq := new(fhttp.Request)
 	*hreq = *req
+	host := strings.ToLower(req.URL.Hostname())
+	if req.Body == nil && !s.h3Dialer.zeroRTTDisabled(host) {
+		// Idempotent requests may ride on 0-RTT when a QUIC ticket is cached;
+		// the client rewrites the method back to GET/HEAD before sending.
+		switch req.Method {
+		case "GET":
+			hreq.Method = http3.MethodGet0RTT
+		case "HEAD":
+			hreq.Method = http3.MethodHead0RTT
+		}
+	}
 	if req.Header != nil {
 		hreq.Header = req.Header.Clone()
 	} else {
@@ -217,6 +251,13 @@ func (s *Session) roundTripH3(req *fhttp.Request) (*fhttp.Response, error) {
 		hreq.Body = rc
 	}
 	hresp, err := s.h3.RoundTrip(hreq)
+	if err != nil && errors.Is(err, quic.Err0RTTRejected) && hreq.Method != req.Method {
+		// The server rejected early data: remember it for this host and retry
+		// once at 1-RTT without sending the request in 0-RTT.
+		s.h3Dialer.disable0RTT(host)
+		hreq.Method = req.Method
+		hresp, err = s.h3.RoundTrip(hreq)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -256,6 +297,11 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		profileDefaults: true,
 		mode:            "auto",
 		acceptCH:        make(map[string]map[string]bool),
+		altSvc:          newAltSvcCache(),
+		tlsCache:        utls.NewLRUClientSessionCache(64),
+		h3Cache:         utls.NewLRUClientSessionCache(64),
+		dohURL:          defaultDOHURL,
+		echCache:        make(map[string]echCacheEntry),
 	}
 
 	if cfg.Verify != nil {
@@ -294,6 +340,22 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 			return nil, &Error{Kind: "unknown", Msg: "ca_cert: no PEM certificates in " + cfg.CACertFile}
 		}
 		s.rootCAs = pool
+	}
+	if doh := strings.TrimSpace(cfg.DOH); doh != "" {
+		s.dohURL = doh
+	}
+	if cfg.ECH {
+		if raw := strings.TrimSpace(cfg.ECHConfigB64); raw != "" {
+			data, derr := base64.StdEncoding.DecodeString(raw)
+			if derr != nil {
+				return nil, &Error{Kind: "unknown", Msg: "ech_config: invalid base64"}
+			}
+			if !validECHConfigList(data) {
+				return nil, &Error{Kind: "unknown", Msg: "ech_config: invalid ECHConfigList"}
+			}
+			s.echConfigList = data
+		}
+		s.ech = profile.ECH
 	}
 
 	switch strings.ToLower(strings.TrimSpace(cfg.HTTPVersion)) {
@@ -344,6 +406,9 @@ func (s *Session) buildTransports() error {
 		InsecureSkipVerify: !s.verify,
 		NextProtos:         p.ALPN,
 		RootCAs:            s.rootCAs,
+		ClientSessionCache: s.tlsCache,
+		OmitEmptyPsk:       true,
+		AlwaysIncludePSK:   true,
 	}
 
 	s.h1 = &fhttp.Transport{

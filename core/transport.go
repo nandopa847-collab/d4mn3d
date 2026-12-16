@@ -5,6 +5,7 @@ import (
 	"context"
 	stdtls "crypto/tls"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/url"
@@ -114,6 +115,10 @@ func dialHTTPProxy(ctx context.Context, proxy *url.URL, target string, timeout t
 
 // dialTLS dials TCP (or a proxy tunnel) and performs the uTLS handshake.
 func (s *Session) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+	return s.dialTLSWithALPN(ctx, network, addr, s.profile.ALPN)
+}
+
+func (s *Session) dialTLSWithALPN(ctx context.Context, network, addr string, alpn []string) (net.Conn, error) {
 	connectTimeout := connectTimeoutFrom(ctx, s.connectTimeout)
 	dialCtx := ctx
 	var cancel context.CancelFunc
@@ -121,29 +126,82 @@ func (s *Session) dialTLS(ctx context.Context, network, addr string) (net.Conn, 
 		dialCtx, cancel = context.WithTimeout(ctx, connectTimeout)
 		defer cancel()
 	}
-	raw, err := s.dialRaw(dialCtx, network, addr)
-	if err != nil {
-		return nil, err
-	}
 
 	host, _, splitErr := net.SplitHostPort(addr)
 	if splitErr != nil {
 		host = addr
 	}
 
+	// Force HTTP/1.1 ALPN when the caller does not want HTTP/2 (e.g. WebSocket
+	// handshakes), and omit h3 from ALPN (Chrome offers h3 only on QUIC).
+	forceHTTP1 := s.mode == "1.1"
+	if !forceHTTP1 {
+		hasH2 := false
+		for _, proto := range alpn {
+			if proto == "h2" {
+				hasH2 = true
+				break
+			}
+		}
+		forceHTTP1 = !hasH2
+	}
+
+	if echCfg := s.echConfigFor(dialCtx, host); len(echCfg) > 0 {
+		conn, err := s.handshakeTLS(dialCtx, network, addr, host, alpn, forceHTTP1, echCfg)
+		if err == nil {
+			s.connStates.Store(strings.ToLower(host), conn.ConnectionState())
+			return conn, nil
+		}
+		var rej *utls.ECHRejectionError
+		if !errors.As(err, &rej) {
+			return nil, err
+		}
+		if validECHConfigList(rej.RetryConfigList) {
+			conn, retryErr := s.handshakeTLS(dialCtx, network, addr, host, alpn, forceHTTP1, rej.RetryConfigList)
+			if retryErr == nil {
+				s.connStates.Store(strings.ToLower(host), conn.ConnectionState())
+				return conn, nil
+			}
+			if !errors.As(retryErr, &rej) {
+				return nil, retryErr
+			}
+		}
+		// ECH was rejected: fall through to the plain handshake.
+	}
+
+	conn, err := s.handshakeTLS(dialCtx, network, addr, host, alpn, forceHTTP1, nil)
+	if err != nil {
+		return nil, err
+	}
+	s.connStates.Store(strings.ToLower(host), conn.ConnectionState())
+	return conn, nil
+}
+
+func (s *Session) handshakeTLS(ctx context.Context, network, addr, host string, alpn []string, forceHTTP1 bool, echCfg []byte) (*utls.UConn, error) {
+	raw, err := s.dialRaw(ctx, network, addr)
+	if err != nil {
+		return nil, err
+	}
 	cfg := &utls.Config{
 		ServerName:         host,
 		InsecureSkipVerify: !s.verify,
-		NextProtos:         s.profile.ALPN,
+		NextProtos:         alpn,
 		RootCAs:            s.rootCAs,
+		ClientSessionCache: s.tlsCache,
+		OmitEmptyPsk:       true,
+		AlwaysIncludePSK:   true,
 	}
-
-	// With disableHttp3, omit h3 from ALPN (Chrome offers h3 only on QUIC).
-	conn := utls.UClient(raw, cfg, s.profile.ClientHello, s.profile.ShuffleExtensions, s.mode == "1.1", true)
-	if err := conn.HandshakeContext(dialCtx); err != nil {
+	if len(echCfg) > 0 {
+		// Custom ECH ClientHellos cannot carry a resumption PSK.
+		cfg.EncryptedClientHelloConfigList = echCfg
+		cfg.ClientSessionCache = nil
+		cfg.OmitEmptyPsk = false
+		cfg.AlwaysIncludePSK = false
+	}
+	conn := utls.UClient(raw, cfg, s.profile.ClientHello, s.profile.ShuffleExtensions, forceHTTP1, true)
+	if err := conn.HandshakeContext(ctx); err != nil {
 		raw.Close()
 		return nil, fmt.Errorf("tls handshake: %w", err)
 	}
-	s.connStates.Store(strings.ToLower(host), conn.ConnectionState())
 	return conn, nil
 }

@@ -1,8 +1,6 @@
 package core
 
-// SOCKS5 UDP ASSOCIATE support for HTTP/3 (RFC 1928).
-//
-// Adapted from github.com/bogdanfinn/tls-client (BSD-3-Clause).
+// SOCKS5 UDP ASSOCIATE transport used by HTTP/3 (RFC 1928).
 
 import (
 	"context"
@@ -16,219 +14,209 @@ import (
 )
 
 const (
-	maxSocks5UDPPacketSize = 65535
-	// RSV[2] + FRAG[1] + ATYP[1] + IPv6 address[16] + port[2].
-	maxSocks5UDPHeaderSize = 22
-	socks5ControlTimeout   = 30 * time.Second
+	socksUDPPacketLimit = 65535
+	socksUDPHeaderLimit = 22
+	socksHandshakeTTL   = 30 * time.Second
 )
 
-var socks5BufferPool = sync.Pool{
+var socksUDPBuffers = sync.Pool{
 	New: func() any {
-		buf := make([]byte, maxSocks5UDPPacketSize)
+		buf := make([]byte, socksUDPPacketLimit)
 		return &buf
 	},
 }
 
-func socks5ControlDeadline(ctx context.Context) time.Time {
-	if deadline, ok := ctx.Deadline(); ok {
-		return deadline
-	}
-	return time.Now().Add(socks5ControlTimeout)
+type socksAuth struct {
+	user string
+	pass string
 }
 
-type socks5Auth struct {
-	user     string
-	password string
-}
-
-func socks5AuthFromURL(u *url.URL) *socks5Auth {
+func socksAuthFromURL(u *url.URL) *socksAuth {
 	if u == nil || u.User == nil {
 		return nil
 	}
-	password, _ := u.User.Password()
-	return &socks5Auth{user: u.User.Username(), password: password}
+	pass, _ := u.User.Password()
+	return &socksAuth{user: u.User.Username(), pass: pass}
 }
 
-func socks5Handshake(conn net.Conn, auth *socks5Auth) error {
+func socksNegotiate(conn net.Conn, auth *socksAuth) error {
 	methods := []byte{0x00}
 	if auth != nil {
-		methods = []byte{0x00, 0x02}
+		methods = append(methods, 0x02)
+	}
+	hello := make([]byte, 2+len(methods))
+	hello[0] = 0x05
+	hello[1] = byte(len(methods))
+	copy(hello[2:], methods)
+	if _, err := conn.Write(hello); err != nil {
+		return fmt.Errorf("socks5 handshake: %w", err)
 	}
 
-	msg := make([]byte, 2+len(methods))
-	msg[0] = 0x05
-	msg[1] = byte(len(methods))
-	copy(msg[2:], methods)
-	if _, err := conn.Write(msg); err != nil {
-		return fmt.Errorf("socks5 handshake: failed to send greeting: %w", err)
+	var reply [2]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return fmt.Errorf("socks5 handshake: %w", err)
 	}
-
-	resp := make([]byte, 2)
-	if _, err := io.ReadFull(conn, resp); err != nil {
-		return fmt.Errorf("socks5 handshake: failed to read method selection: %w", err)
+	if reply[0] != 0x05 {
+		return fmt.Errorf("socks5 handshake: unsupported version %d", reply[0])
 	}
-	if resp[0] != 0x05 {
-		return fmt.Errorf("socks5 handshake: unexpected version %d", resp[0])
-	}
-	switch resp[1] {
+	switch reply[1] {
 	case 0x00:
 		return nil
 	case 0x02:
 		if auth == nil {
-			return fmt.Errorf("socks5 handshake: server requires auth but no credentials provided")
+			return fmt.Errorf("socks5 handshake: authentication required")
 		}
-		return socks5UsernamePasswordAuth(conn, auth)
+		return socksAuthenticate(conn, auth)
 	case 0xFF:
-		return fmt.Errorf("socks5 handshake: no acceptable authentication methods")
+		return fmt.Errorf("socks5 handshake: no acceptable authentication method")
 	default:
-		return fmt.Errorf("socks5 handshake: unsupported auth method 0x%02x", resp[1])
+		return fmt.Errorf("socks5 handshake: unsupported method 0x%02x", reply[1])
 	}
 }
 
-func socks5UsernamePasswordAuth(conn net.Conn, auth *socks5Auth) error {
-	if len(auth.user) > 255 {
-		return fmt.Errorf("socks5 auth: username of %d bytes exceeds the maximum of 255", len(auth.user))
+func socksAuthenticate(conn net.Conn, auth *socksAuth) error {
+	if len(auth.user) > 255 || len(auth.pass) > 255 {
+		return fmt.Errorf("socks5 auth: credentials exceed 255 bytes")
 	}
-	if len(auth.password) > 255 {
-		return fmt.Errorf("socks5 auth: password of %d bytes exceeds the maximum of 255", len(auth.password))
-	}
-	msg := make([]byte, 3+len(auth.user)+len(auth.password))
+	msg := make([]byte, 3+len(auth.user)+len(auth.pass))
 	msg[0] = 0x01
 	msg[1] = byte(len(auth.user))
 	copy(msg[2:], auth.user)
-	msg[2+len(auth.user)] = byte(len(auth.password))
-	copy(msg[3+len(auth.user):], auth.password)
-
+	msg[2+len(auth.user)] = byte(len(auth.pass))
+	copy(msg[3+len(auth.user):], auth.pass)
 	if _, err := conn.Write(msg); err != nil {
-		return fmt.Errorf("socks5 auth: failed to send credentials: %w", err)
+		return fmt.Errorf("socks5 auth: %w", err)
 	}
-	resp := make([]byte, 2)
-	if _, err := io.ReadFull(conn, resp); err != nil {
-		return fmt.Errorf("socks5 auth: failed to read response: %w", err)
+
+	var reply [2]byte
+	if _, err := io.ReadFull(conn, reply[:]); err != nil {
+		return fmt.Errorf("socks5 auth: %w", err)
 	}
-	if resp[1] != 0x00 {
-		return fmt.Errorf("socks5 auth: authentication failed (status 0x%02x)", resp[1])
+	if reply[1] != 0x00 {
+		return fmt.Errorf("socks5 auth: rejected with status 0x%02x", reply[1])
 	}
 	return nil
 }
 
-// socks5UDPAssociate performs UDP ASSOCIATE and returns the control conn and relay.
-func socks5UDPAssociate(ctx context.Context, proxyAddr string, auth *socks5Auth, clientUDPAddr *net.UDPAddr) (controlConn net.Conn, relayAddr *net.UDPAddr, err error) {
-	d := &net.Dialer{Timeout: socks5ControlTimeout}
-	tcpConn, err := d.DialContext(ctx, "tcp", proxyAddr)
-	if err != nil {
-		return nil, nil, fmt.Errorf("socks5 udp associate: failed to connect to proxy: %w", err)
-	}
-	defer func() {
+func readSocksAddr(r io.Reader, atyp byte) (net.IP, uint16, error) {
+	var ip net.IP
+	switch atyp {
+	case 0x01:
+		raw := make([]byte, 4)
+		if _, err := io.ReadFull(r, raw); err != nil {
+			return nil, 0, fmt.Errorf("socks5 udp associate: %w", err)
+		}
+		ip = net.IP(raw)
+	case 0x04:
+		raw := make([]byte, 16)
+		if _, err := io.ReadFull(r, raw); err != nil {
+			return nil, 0, fmt.Errorf("socks5 udp associate: %w", err)
+		}
+		ip = net.IP(raw)
+	case 0x03:
+		var n [1]byte
+		if _, err := io.ReadFull(r, n[:]); err != nil {
+			return nil, 0, fmt.Errorf("socks5 udp associate: %w", err)
+		}
+		domain := make([]byte, int(n[0]))
+		if _, err := io.ReadFull(r, domain); err != nil {
+			return nil, 0, fmt.Errorf("socks5 udp associate: %w", err)
+		}
+		resolved, err := net.ResolveIPAddr("ip", string(domain))
 		if err != nil {
-			tcpConn.Close()
+			return nil, 0, fmt.Errorf("socks5 udp associate: resolve %q: %w", domain, err)
+		}
+		ip = resolved.IP
+	default:
+		return nil, 0, fmt.Errorf("socks5 udp associate: unsupported address type 0x%02x", atyp)
+	}
+
+	var port [2]byte
+	if _, err := io.ReadFull(r, port[:]); err != nil {
+		return nil, 0, fmt.Errorf("socks5 udp associate: %w", err)
+	}
+	return ip, binary.BigEndian.Uint16(port[:]), nil
+}
+
+// socks5UDPAssociate requests a UDP relay and returns the TCP control
+// connection together with the relay address.
+func socks5UDPAssociate(ctx context.Context, proxyAddr string, auth *socksAuth, client *net.UDPAddr) (net.Conn, *net.UDPAddr, error) {
+	dialer := &net.Dialer{Timeout: socksHandshakeTTL}
+	ctrl, err := dialer.DialContext(ctx, "tcp", proxyAddr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("socks5 udp associate: %w", err)
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			ctrl.Close()
 		}
 	}()
 
-	if err = tcpConn.SetDeadline(socks5ControlDeadline(ctx)); err != nil {
-		return nil, nil, fmt.Errorf("socks5 udp associate: failed to set negotiation deadline: %w", err)
+	deadline := time.Now().Add(socksHandshakeTTL)
+	if d, has := ctx.Deadline(); has && d.Before(deadline) {
+		deadline = d
 	}
-	if err = socks5Handshake(tcpConn, auth); err != nil {
+	if err := ctrl.SetDeadline(deadline); err != nil {
+		return nil, nil, fmt.Errorf("socks5 udp associate: %w", err)
+	}
+	if err := socksNegotiate(ctrl, auth); err != nil {
 		return nil, nil, err
 	}
 
-	var dstAddr net.IP
-	var dstPort int
-	if clientUDPAddr != nil && !clientUDPAddr.IP.IsUnspecified() {
-		dstAddr = clientUDPAddr.IP
-		dstPort = clientUDPAddr.Port
-	} else {
-		dstAddr = net.IPv4zero
-		dstPort = 0
+	addr := net.IPv4zero
+	port := 0
+	if client != nil && !client.IP.IsUnspecified() {
+		addr = client.IP
+		port = client.Port
 	}
-
 	req := []byte{0x05, 0x03, 0x00}
-	if ip4 := dstAddr.To4(); ip4 != nil {
+	if ip4 := addr.To4(); ip4 != nil {
 		req = append(req, 0x01)
 		req = append(req, ip4...)
 	} else {
 		req = append(req, 0x04)
-		req = append(req, dstAddr.To16()...)
+		req = append(req, addr.To16()...)
 	}
-	var portBytes [2]byte
-	binary.BigEndian.PutUint16(portBytes[:], uint16(dstPort))
-	req = append(req, portBytes[:]...)
-
-	if _, err = tcpConn.Write(req); err != nil {
-		return nil, nil, fmt.Errorf("socks5 udp associate: failed to send request: %w", err)
+	req = binary.BigEndian.AppendUint16(req, uint16(port))
+	if _, err := ctrl.Write(req); err != nil {
+		return nil, nil, fmt.Errorf("socks5 udp associate: %w", err)
 	}
 
-	header := make([]byte, 4)
-	if _, err = io.ReadFull(tcpConn, header); err != nil {
-		return nil, nil, fmt.Errorf("socks5 udp associate: failed to read reply header: %w", err)
+	var head [4]byte
+	if _, err := io.ReadFull(ctrl, head[:]); err != nil {
+		return nil, nil, fmt.Errorf("socks5 udp associate: %w", err)
 	}
-	if header[0] != 0x05 {
-		return nil, nil, fmt.Errorf("socks5 udp associate: unexpected version %d", header[0])
+	if head[0] != 0x05 {
+		return nil, nil, fmt.Errorf("socks5 udp associate: unsupported version %d", head[0])
 	}
-	if header[1] != 0x00 {
-		return nil, nil, fmt.Errorf("socks5 udp associate: request failed with reply code 0x%02x", header[1])
+	if head[1] != 0x00 {
+		return nil, nil, fmt.Errorf("socks5 udp associate: rejected with code 0x%02x", head[1])
 	}
-
-	var bndIP net.IP
-	switch header[3] {
-	case 0x01:
-		addr := make([]byte, 4)
-		if _, err = io.ReadFull(tcpConn, addr); err != nil {
-			return nil, nil, fmt.Errorf("socks5 udp associate: failed to read BND.ADDR: %w", err)
-		}
-		bndIP = net.IP(addr)
-	case 0x04:
-		addr := make([]byte, 16)
-		if _, err = io.ReadFull(tcpConn, addr); err != nil {
-			return nil, nil, fmt.Errorf("socks5 udp associate: failed to read BND.ADDR: %w", err)
-		}
-		bndIP = net.IP(addr)
-	case 0x03:
-		lenBuf := make([]byte, 1)
-		if _, err = io.ReadFull(tcpConn, lenBuf); err != nil {
-			return nil, nil, fmt.Errorf("socks5 udp associate: failed to read domain length: %w", err)
-		}
-		domain := make([]byte, lenBuf[0])
-		if _, err = io.ReadFull(tcpConn, domain); err != nil {
-			return nil, nil, fmt.Errorf("socks5 udp associate: failed to read domain: %w", err)
-		}
-		ips, resolveErr := net.ResolveIPAddr("ip", string(domain))
-		if resolveErr != nil {
-			return nil, nil, fmt.Errorf("socks5 udp associate: failed to resolve BND.ADDR domain %q: %w", string(domain), resolveErr)
-		}
-		bndIP = ips.IP
-	default:
-		return nil, nil, fmt.Errorf("socks5 udp associate: unsupported ATYP 0x%02x", header[3])
+	bindIP, bindPort, err := readSocksAddr(ctrl, head[3])
+	if err != nil {
+		return nil, nil, err
 	}
-
-	portBuf := make([]byte, 2)
-	if _, err = io.ReadFull(tcpConn, portBuf); err != nil {
-		return nil, nil, fmt.Errorf("socks5 udp associate: failed to read BND.PORT: %w", err)
-	}
-	bndPort := binary.BigEndian.Uint16(portBuf)
-
-	if bndIP.IsUnspecified() {
-		proxyHost, _, _ := net.SplitHostPort(proxyAddr)
-		bndIP = net.ParseIP(proxyHost)
-		if bndIP == nil {
-			ips, resolveErr := net.ResolveIPAddr("ip", proxyHost)
-			if resolveErr != nil {
-				return nil, nil, fmt.Errorf("socks5 udp associate: failed to resolve proxy host %q: %w", proxyHost, resolveErr)
+	if bindIP.IsUnspecified() {
+		host, _, _ := net.SplitHostPort(proxyAddr)
+		bindIP = net.ParseIP(host)
+		if bindIP == nil {
+			resolved, rerr := net.ResolveIPAddr("ip", host)
+			if rerr != nil {
+				return nil, nil, fmt.Errorf("socks5 udp associate: resolve relay %q: %w", host, rerr)
 			}
-			bndIP = ips.IP
+			bindIP = resolved.IP
 		}
 	}
-
-	if err = tcpConn.SetDeadline(time.Time{}); err != nil {
-		return nil, nil, fmt.Errorf("socks5 udp associate: failed to clear negotiation deadline: %w", err)
+	if err := ctrl.SetDeadline(time.Time{}); err != nil {
+		return nil, nil, fmt.Errorf("socks5 udp associate: %w", err)
 	}
-	return tcpConn, &net.UDPAddr{IP: bndIP, Port: int(bndPort)}, nil
+	ok = true
+	return ctrl, &net.UDPAddr{IP: bindIP, Port: int(bindPort)}, nil
 }
 
 // socks5PacketConn wraps a UDP socket behind a SOCKS5 relay.
-//
-// Do not add SyscallConn or ReadMsgUDP/WriteMsgUDP passthroughs: that would
-// let quic-go bypass the proxy.
+// Do not expose SyscallConn or ReadMsgUDP: quic-go must not bypass the proxy.
 type socks5PacketConn struct {
 	udpConn     *net.UDPConn
 	controlConn net.Conn
@@ -240,17 +228,16 @@ type socks5PacketConn struct {
 func (c *socks5PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 	udpAddr, ok := addr.(*net.UDPAddr)
 	if !ok {
-		return 0, fmt.Errorf("socks5PacketConn: expected *net.UDPAddr, got %T", addr)
+		return 0, fmt.Errorf("socks5PacketConn: unsupported address %T", addr)
 	}
-	if len(p) > maxSocks5UDPPacketSize-maxSocks5UDPHeaderSize {
-		return 0, fmt.Errorf("socks5PacketConn: payload of %d bytes is too large to encapsulate", len(p))
+	if len(p) > socksUDPPacketLimit-socksUDPHeaderLimit {
+		return 0, fmt.Errorf("socks5PacketConn: datagram too large (%d bytes)", len(p))
 	}
 
-	bufPtr := socks5BufferPool.Get().(*[]byte)
-	defer socks5BufferPool.Put(bufPtr)
+	bufPtr := socksUDPBuffers.Get().(*[]byte)
+	defer socksUDPBuffers.Put(bufPtr)
 	buf := *bufPtr
-
-	headerLen := encodeSocks5UDPHeader(buf, udpAddr)
+	headerLen := socksEncodeUDPHeader(buf, udpAddr)
 	payloadLen := copy(buf[headerLen:], p)
 	if _, err := c.udpConn.WriteToUDP(buf[:headerLen+payloadLen], c.relayAddr); err != nil {
 		return 0, err
@@ -259,24 +246,23 @@ func (c *socks5PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 }
 
 func (c *socks5PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
-	bufPtr := socks5BufferPool.Get().(*[]byte)
-	defer socks5BufferPool.Put(bufPtr)
+	bufPtr := socksUDPBuffers.Get().(*[]byte)
+	defer socksUDPBuffers.Put(bufPtr)
 	buf := *bufPtr
 
 	for {
-		n, srcAddr, err := c.udpConn.ReadFromUDP(buf)
+		n, src, err := c.udpConn.ReadFromUDP(buf)
 		if err != nil {
 			return 0, nil, err
 		}
-		// Only accept datagrams from the relay IP (port may differ).
-		if srcAddr != nil && !srcAddr.IP.Equal(c.relayAddr.IP) {
+		if src == nil || !src.IP.Equal(c.relayAddr.IP) {
 			continue
 		}
-		udpAddr, dataOffset, decodeErr := decodeSocks5UDPHeader(buf[:n])
-		if decodeErr != nil {
+		addr, offset, err := socksDecodeUDPHeader(buf[:n])
+		if err != nil {
 			continue
 		}
-		return copy(p, buf[dataOffset:n]), udpAddr, nil
+		return copy(p, buf[offset:n]), addr, nil
 	}
 }
 
@@ -295,18 +281,12 @@ func (c *socks5PacketConn) Close() error {
 	return ctrlErr
 }
 
-func (c *socks5PacketConn) LocalAddr() net.Addr { return c.udpConn.LocalAddr() }
-func (c *socks5PacketConn) SetDeadline(t time.Time) error {
-	return c.udpConn.SetDeadline(t)
-}
-func (c *socks5PacketConn) SetReadDeadline(t time.Time) error {
-	return c.udpConn.SetReadDeadline(t)
-}
-func (c *socks5PacketConn) SetWriteDeadline(t time.Time) error {
-	return c.udpConn.SetWriteDeadline(t)
-}
+func (c *socks5PacketConn) LocalAddr() net.Addr                { return c.udpConn.LocalAddr() }
+func (c *socks5PacketConn) SetDeadline(t time.Time) error      { return c.udpConn.SetDeadline(t) }
+func (c *socks5PacketConn) SetReadDeadline(t time.Time) error  { return c.udpConn.SetReadDeadline(t) }
+func (c *socks5PacketConn) SetWriteDeadline(t time.Time) error { return c.udpConn.SetWriteDeadline(t) }
 
-func encodeSocks5UDPHeader(dst []byte, addr *net.UDPAddr) int {
+func socksEncodeUDPHeader(dst []byte, addr *net.UDPAddr) int {
 	dst[0], dst[1], dst[2] = 0x00, 0x00, 0x00
 	offset := 4
 	if ip4 := addr.IP.To4(); ip4 != nil {
@@ -320,38 +300,31 @@ func encodeSocks5UDPHeader(dst []byte, addr *net.UDPAddr) int {
 	return offset + 2
 }
 
-func decodeSocks5UDPHeader(data []byte) (addr *net.UDPAddr, dataOffset int, err error) {
+func socksDecodeUDPHeader(data []byte) (*net.UDPAddr, int, error) {
 	if len(data) < 4 {
-		return nil, 0, fmt.Errorf("socks5 udp header too short: %d bytes", len(data))
+		return nil, 0, fmt.Errorf("socks5 udp: short header")
 	}
 	if data[2] != 0x00 {
-		return nil, 0, fmt.Errorf("socks5 udp header: fragmented datagrams are not supported (FRAG=0x%02x)", data[2])
+		return nil, 0, fmt.Errorf("socks5 udp: fragmented datagram")
 	}
-	atyp := data[3]
 	offset := 4
 	var ip net.IP
-	switch atyp {
+	switch data[3] {
 	case 0x01:
 		if len(data) < offset+4+2 {
-			return nil, 0, fmt.Errorf("socks5 udp header too short for IPv4")
+			return nil, 0, fmt.Errorf("socks5 udp: short IPv4 header")
 		}
-		ip = append(net.IP(nil), data[offset:offset+4]...)
+		ip = net.IP(append([]byte(nil), data[offset:offset+4]...))
 		offset += 4
 	case 0x04:
 		if len(data) < offset+16+2 {
-			return nil, 0, fmt.Errorf("socks5 udp header too short for IPv6")
+			return nil, 0, fmt.Errorf("socks5 udp: short IPv6 header")
 		}
-		ip = append(net.IP(nil), data[offset:offset+16]...)
+		ip = net.IP(append([]byte(nil), data[offset:offset+16]...))
 		offset += 16
-	case 0x03:
-		return nil, 0, fmt.Errorf("socks5 udp header: unsupported ATYP 0x03 in a relayed datagram")
 	default:
-		return nil, 0, fmt.Errorf("unsupported ATYP 0x%02x", atyp)
+		return nil, 0, fmt.Errorf("socks5 udp: unsupported address type 0x%02x", data[3])
 	}
-	if len(data) < offset+2 {
-		return nil, 0, fmt.Errorf("socks5 udp header too short for port")
-	}
-	port := binary.BigEndian.Uint16(data[offset : offset+2])
-	offset += 2
-	return &net.UDPAddr{IP: ip, Port: int(port)}, offset, nil
+	port := int(binary.BigEndian.Uint16(data[offset : offset+2]))
+	return &net.UDPAddr{IP: ip, Port: port}, offset + 2, nil
 }

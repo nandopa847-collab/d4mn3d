@@ -83,6 +83,10 @@ def _decode_meta(buf: bytes, start: int, end: int) -> Dict[str, Any]:
         "ja3": take(),
         "profile": take(),
     }
+    conn["resumed"] = bool(buf[offset])
+    offset += 1
+    conn["ech"] = bool(buf[offset])
+    offset += 1
     meta: Dict[str, Any] = {
         "status": status,
         "headers": headers,

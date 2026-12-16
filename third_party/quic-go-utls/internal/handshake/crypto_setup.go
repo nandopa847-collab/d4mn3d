@@ -714,7 +714,7 @@ func wrapError(err error) error {
 	if alertErr := tls.AlertError(0); errors.As(err, &alertErr) {
 		return qerr.NewLocalCryptoError(uint8(alertErr), err)
 	}
-	return &qerr.TransportError{ErrorCode: qerr.InternalError, ErrorMessage: err.Error()}
+	return qerr.NewInternalError(err)
 }
 
 func encLevelToKeyType(encLevel protocol.EncryptionLevel, pers protocol.Perspective) qlog.KeyType {

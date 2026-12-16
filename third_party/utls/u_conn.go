@@ -187,6 +187,10 @@ func (uconn *UConn) uLoadSession() error {
 			uconn.sessionController.initSessionTicketExt(session, hello.sessionTicket)
 			uconn.sessionController.setSessionTicketToUConn()
 		} else {
+			if hello.earlyData {
+				uconn.HandshakeState.Hello.EarlyData = true
+				uconn.addEarlyDataExtension()
+			}
 			uconn.sessionController.initPskExt(session, earlySecret, binderKey, hello.pskIdentities)
 		}
 	}
@@ -296,6 +300,35 @@ func (uconn *UConn) removeSNIExtension() {
 		}
 	}
 	uconn.Extensions = filteredExts
+}
+
+// addEarlyDataExtension appends early_data right before pre_shared_key.
+func (uconn *UConn) addEarlyDataExtension() {
+	for _, e := range uconn.Extensions {
+		if _, ok := e.(*EarlyDataExtension); ok {
+			return
+		}
+	}
+	idx := len(uconn.Extensions)
+	if idx > 0 {
+		if _, ok := uconn.Extensions[idx-1].(PreSharedKeyExtension); ok {
+			idx--
+		}
+	}
+	uconn.Extensions = append(uconn.Extensions, nil)
+	copy(uconn.Extensions[idx+1:], uconn.Extensions[idx:])
+	uconn.Extensions[idx] = &EarlyDataExtension{}
+}
+
+// removeEarlyDataExtension drops early_data, e.g. after a HelloRetryRequest.
+func (uconn *UConn) removeEarlyDataExtension() {
+	filtered := uconn.Extensions[:0]
+	for _, e := range uconn.Extensions {
+		if _, ok := e.(*EarlyDataExtension); !ok {
+			filtered = append(filtered, e)
+		}
+	}
+	uconn.Extensions = filtered
 }
 
 // Handshake runs the client handshake using given clientHandshakeState

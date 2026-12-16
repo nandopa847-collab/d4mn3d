@@ -187,6 +187,21 @@ def _drop_headers(pairs: _HeaderPairs, *names: str) -> _HeaderPairs:
     return [(key, val) for key, val in pairs if key.lower() not in wanted]
 
 
+def _ech_config_b64(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return base64.b64encode(bytes(value)).decode("ascii")
+    text = str(value).strip()
+    if not text:
+        return ""
+    try:
+        base64.b64decode(text, validate=True)
+    except Exception as exc:
+        raise ValueError("ech_config must be bytes or a base64 string") from exc
+    return text
+
+
 def _profile_uses_fetch_headers(profile: str) -> bool:
     """True if the profile's defaults include Sec-Fetch-* headers."""
 
@@ -619,6 +634,9 @@ class Session:
         http_version: str = "auto",
         default_headers: bool = True,
         solver: Any = None,
+        ech: bool = False,
+        doh: Optional[str] = None,
+        ech_config: Any = None,
         **kwargs: Any,
     ) -> None:
         self.impersonate = impersonate or "chrome_155"
@@ -682,6 +700,9 @@ class Session:
                 kwargs.pop("disable_http2", self.http_version == "1.1")
             ),
             "disable_default_headers": not default_headers,
+            "ech": bool(ech),
+            "doh": str(doh or ""),
+            "ech_config_b64": _ech_config_b64(ech_config),
         }
         config.update(kwargs)
 

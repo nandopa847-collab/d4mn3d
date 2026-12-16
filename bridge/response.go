@@ -232,7 +232,7 @@ func damned_response_conn(r unsafe.Pointer) (out *C.char) {
 // responseMeta is the binary metadata returned by damned_response_meta.
 // Layout (little endian): u8 flags, i32 status, u32 n + n*(name, value),
 // then length-prefixed url, proto, tlsVersion, cipherSuite, alpn, serverName, ja3,
-// profile, and an optional error string.
+// profile, a u8 resumed flag, and an optional error string.
 type responseMeta struct {
 	Status  int
 	Headers [][2]string
@@ -281,6 +281,16 @@ func (m *responseMeta) appendBinary(dst []byte) []byte {
 	dst = appendMetaString(dst, m.Conn.ServerName)
 	dst = appendMetaString(dst, m.Conn.JA3)
 	dst = appendMetaString(dst, m.Conn.Profile)
+	if m.Conn.Resumed {
+		dst = append(dst, 1)
+	} else {
+		dst = append(dst, 0)
+	}
+	if m.Conn.ECH {
+		dst = append(dst, 1)
+	} else {
+		dst = append(dst, 0)
+	}
 	if m.Error != "" {
 		dst = appendMetaString(dst, m.Error)
 	}
@@ -312,6 +322,22 @@ func damned_response_meta(r unsafe.Pointer, total *C.longlong) (out *C.char) {
 		return nil
 	}
 
+	metaBlob, body := buildResponseMeta(h)
+	bufLen := 8 + len(metaBlob) + len(body)
+	raw := C.malloc(C.size_t(bufLen))
+	if raw == nil {
+		return nil
+	}
+	dst := unsafe.Slice((*byte)(raw), bufLen)
+	binary.LittleEndian.PutUint64(dst[:8], uint64(len(metaBlob)))
+	copy(dst[8:], metaBlob)
+	copy(dst[8+len(metaBlob):], body)
+	*total = C.longlong(bufLen)
+	return (*C.char)(raw)
+}
+
+// buildResponseMeta serializes metadata and prefetches a small body when enabled.
+func buildResponseMeta(h *responseHandle) ([]byte, []byte) {
 	h.mu.Lock()
 	meta := responseMeta{
 		Status:  h.status,
@@ -333,11 +359,12 @@ func damned_response_meta(r unsafe.Pointer, total *C.longlong) (out *C.char) {
 		if size > 0 {
 			body = make([]byte, size)
 			read := 0
+			readFailed := false
 			for read < len(body) {
 				n := h.read(body[read:])
 				if n < 0 {
 					meta.Error = h.errText()
-					body = nil
+					readFailed = true
 					break
 				}
 				if n == 0 {
@@ -345,23 +372,15 @@ func damned_response_meta(r unsafe.Pointer, total *C.longlong) (out *C.char) {
 				}
 				read += n
 			}
-			body = body[:read]
+			if readFailed {
+				body = nil
+			} else {
+				body = body[:read]
+			}
 		}
 		meta.EOF = meta.Error == ""
 	}
-
-	metaBlob := meta.appendBinary(make([]byte, 0, 512+256))
-	bufLen := 8 + len(metaBlob) + len(body)
-	raw := C.malloc(C.size_t(bufLen))
-	if raw == nil {
-		return nil
-	}
-	dst := unsafe.Slice((*byte)(raw), bufLen)
-	binary.LittleEndian.PutUint64(dst[:8], uint64(len(metaBlob)))
-	copy(dst[8:], metaBlob)
-	copy(dst[8+len(metaBlob):], body)
-	*total = C.longlong(bufLen)
-	return (*C.char)(raw)
+	return meta.appendBinary(make([]byte, 0, 512+256)), body
 }
 
 // damned_response_read reads up to cap bytes into buf (>0, 0 EOF, -1 error).
