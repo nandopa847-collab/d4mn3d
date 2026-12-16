@@ -343,6 +343,10 @@ def _normalize_http_version(value: Any) -> str:
         return "1.1"
     if text in ("2", "2.0", "http/2", "http/2.0", "h2"):
         return "2"
+    if text in ("3", "3.0", "http/3", "http/3.0", "h3"):
+        return "3"
+    if text in ("3only", "h3only", "http/3only", "http/3-only"):
+        return "3only"
     return text
 
 

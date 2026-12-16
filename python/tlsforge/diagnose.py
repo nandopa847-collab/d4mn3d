@@ -164,6 +164,8 @@ def _alpn(payload: dict, tls: dict) -> list[str] | None:
     http_version = (payload.get("http_version") or "").lower()
     if http_version in ("h2", "http/2", "http/2.0"):
         return ["h2"]
+    if http_version in ("h3", "http/3", "http/3.0"):
+        return ["h3"]
     if http_version.startswith("http/1"):
         return ["http/1.1"]
     return None

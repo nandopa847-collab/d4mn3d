@@ -23,7 +23,13 @@ from tlsforge.exceptions import (
     parse_error,
 )
 from tlsforge.models import CaseInsensitiveHeaders, Response
-from tlsforge.session import CookieJar, _apply_params, _encode_body, _headers_to_pairs
+from tlsforge.session import (
+    CookieJar,
+    _apply_params,
+    _encode_body,
+    _headers_to_pairs,
+    _normalize_http_version,
+)
 from tlsforge.solver import (
     Challenge,
     Solution,
@@ -294,3 +300,28 @@ def test_as_solver_shapes() -> None:
 
     with pytest.raises(TypeError):
         as_solver("not a solver")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, "auto"),
+        ("", "auto"),
+        ("auto", "auto"),
+        ("1", "1.1"),
+        ("h1", "1.1"),
+        ("2", "2"),
+        ("http/2.0", "2"),
+        ("3", "3"),
+        ("3.0", "3"),
+        ("H3", "3"),
+        ("http/3", "3"),
+        ("http/3.0", "3"),
+        ("3only", "3only"),
+        ("h3only", "3only"),
+        ("http/3only", "3only"),
+        ("http/3-only", "3only"),
+    ],
+)
+def test_normalize_http_version(raw, expected) -> None:
+    assert _normalize_http_version(raw) == expected

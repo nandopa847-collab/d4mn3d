@@ -26,6 +26,7 @@ te bloquea aunque las cabeceras estén perfectas.
 |---|---|
 | TLS | ClientHello: cifrados, extensiones, curvas, ALPN → JA3/JA4 |
 | HTTP/2 | SETTINGS y su orden, WINDOW_UPDATE, PRIORITY, orden de pseudo-cabeceras |
+| HTTP/3 (QUIC) | ClientHello QUIC, parámetros de transporte, SETTINGS H3, GREASE, PRIORITY_UPDATE |
 | HTTP | orden exacto de cabeceras y valores `sec-ch-ua`, `accept`, ... |
 
 Medido contra `tls.peet.ws`, los perfiles salen distinguibles y coherentes con
@@ -117,6 +118,44 @@ print(r.json()["tls"]["ja3_hash"])
 - HTTP/2 sale del mismo `fhttp` con SETTINGS, orden, WINDOW_UPDATE, PRIORITY y
   pseudo-cabeceras del perfil; `curl_cffi` depende de un nghttp2 parcheado.
 
+## HTTP/3 (QUIC)
+
+`tlsforge` incluye un motor QUIC/HTTP/3 con el fingerprint de cada familia:
+ClientHello QUIC (cifrados, extensiones, ALPS, ECH GREASE, keyshares, ALPN
+`h3`), parametros de transporte (ventanas, limites de streams, SCID, version
+information, GREASE TP) y frames HTTP/3 (SETTINGS, orden, GREASE control frame,
+PRIORITY_UPDATE y pseudo-cabeceras). Chrome y Firefox salen de capturas reales;
+Safari usa un juego conservador documentado en `core/h3_specs.go` y
+`SPEC.md`.
+
+```python
+from tlsforge import Session
+
+# Preferir HTTP/3; si el servidor/proxy no habla QUIC, cae a HTTP/2 -> HTTP/1.1
+with Session(impersonate="chrome_155", http_version="3") as s:
+    r = s.get("https://cloudflare-quic.com/")
+    print(r.http_version, r.conn_info["alpn"])   # HTTP/3.0 h3
+
+# Solo HTTP/3: falla si no se puede negociar QUIC (no hace fallback)
+with Session(impersonate="firefox_155", http_version="3only") as s:
+    r = s.get("https://cloudflare-quic.com/")
+```
+
+- Por defecto (`http_version="auto"`) se mantiene HTTP/2 -> HTTP/1.1 por TCP:
+  solo ~42% de los sitios hablan HTTP/3, aunque en Cloudflare es ~21% de las
+  peticiones y ~33% de las de un navegador real; importa para cuadrar huella,
+  no como sustituto unico de un bypass.
+- Alias aceptados: `"3"`, `"3.0"`, `"h3"`, `"http/3"`, `"http/3.0"`; estricto:
+  `"3only"`, `"h3only"`, `"http/3only"`, `"http/3-only"`. Con `http://` solo
+  hay HTTP/1.1/2 (el modo estricto devuelve `invalid_url`).
+- **Proxies y HTTP/3:** `socks5://`/`socks5h://` que soporten UDP ASSOCIATE
+  tunelizan QUIC por el relay SOCKS5. Los proxies `http://`/`https://` son solo
+  TCP; en modo `"3"` se intenta QUIC y, si no hay relay UDP, se cae a HTTP/2/1.1
+  **por el mismo proxy** (nunca se manda UDP directo). En modo `"3only"` se
+  devuelve error `proxy`. Un proxy que acepte UDP ASSOCIATE pero descarte los
+  paquetes QUIC tampoco sirve; hace falta un SOCKS5-UDP/MASQUE funcional o un
+  relay propio UDP-sobre-TCP.
+
 ## Cloudflare y los retos JS
 
 Hay dos capas distintas:
@@ -187,14 +226,16 @@ nota; el resto de capas (JA4, TLS, HTTP/2, cabeceras) sí se exige. También hay
   reintentos, `tlsforge.requests` estilo curl_cffi
 - [x] `Session.diagnose()` con baselines empaquetados y reglas por navegador
 - [x] Persistencia de cookies (`cookies.txt`, estilo curl) y `verify=<ruta CA>`
-- [x] Pruebas: `go test ./core/`, 113 tests Python con `.so` falso, 30 tests
-  locales de integración sin red, 17 tests de red
-- [ ] HTTP/3 (QUIC) con fingerprint de transporte — fase F2
+- [x] Pruebas: `go test ./core/`, 131 tests Python con `.so` falso, 32 tests
+  locales de integración sin red y tests de red (fingerprints + HTTP/3)
+- [x] HTTP/3 (QUIC) con fingerprint de transporte por perfil — fase F2
 - [ ] Multipart por streaming y proxies con rotación — fase F2
 - [ ] Empaquetado en wheels y publicación en PyPI — fase F3
 
 ## Licencia y contribución
 
-MIT (`LICENSE`). Las guías de desarrollo, pruebas y actualización de baselines
-están en `CONTRIBUTING.md`. Sin telemetría y sin llamadas a casa: el único
+MIT (`LICENSE`); los forks locales de `quic-go`/`utls` y el código adaptado de
+`tls-client` tienen su atribución en `NOTICE` y sus licencias en `third_party/`.
+Las guías de desarrollo, pruebas y actualización de baselines están en
+`CONTRIBUTING.md`. Sin telemetría y sin llamadas a casa: el único
 tráfico es el de tus peticiones (y el de `diagnose()` cuando lo invocas tú).

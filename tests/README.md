@@ -111,7 +111,7 @@ pytest tests -m "not network"
 # Todo (los perfiles sin baseline se saltan; los demás piden a peet.ws)
 pytest tests
 
-# Solo fingerprints de red
+# Solo fingerprints de red (incluye HTTP/3 directo a cloudflare-quic.com)
 pytest tests -m network -v
 
 # Un perfil concreto

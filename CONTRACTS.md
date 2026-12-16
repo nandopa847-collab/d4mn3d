@@ -18,6 +18,7 @@ type Profile struct {
     ClientHello       utls.ClientHelloID
     ALPN              []string          // ["h2","http/1.1"]
     HTTP2             *HTTP2Spec        // nil => solo HTTP/1.1
+    HTTP3             *HTTP3Spec        // nil => HTTP/3 no disponible para el perfil
     HeaderOrder       []string          // orden canónico de cabeceras
     DefaultHeaders    [][2]string       // pares por defecto (user-agent, sec-ch-ua, ...)
     ShuffleExtensions bool              // Chromium >=106 permuta extensiones por conexión
@@ -37,6 +38,19 @@ type HTTP2Spec struct {
 
 type HTTP2Setting struct{ ID uint16; Value uint32 }
 type HTTP2Priority struct{ StreamID, StreamDep uint32; Weight uint8; Exclusive bool }
+
+type HTTP3Spec struct {
+    Settings               map[uint64]uint64 // SETTINGS extra (sin 0x6/0x33)
+    SettingsOrder          []uint64          // orden wire de SETTINGS
+    PriorityParam          uint32            // PRIORITY_UPDATE (Chrome 984832; Firefox/Safari 0)
+    PseudoOrder            []string          // orden de pseudo-cabeceras H3
+    SendGreaseFrames       bool
+    MaxResponseHeaderBytes int               // -1 = no enviar SETTINGS_MAX_FIELD_SECTION_SIZE
+    EnableDatagrams        bool              // H3_DATAGRAM (0x33)
+    EnableExtendedConnect  bool              // ENABLE_CONNECT_PROTOCOL (0x8)
+    GreaseSetting          bool              // setting GREASE aleatorio (Chrome)
+    ConnectionIDLength     int               // 0 = SCID vacío (Chrome); 3 Firefox; 8 Safari
+}
 
 // Perfiles propios (core/catalog.go, tienen precedencia):
 //   chrome_155
@@ -63,7 +77,7 @@ type SessionConfig struct {
     HeaderOrder     []string    `json:"header_order"`
     JA3             string      `json:"ja3"`      // opcional: JA3 crudo, gana sobre profile
     ALPN            []string    `json:"alpn"`
-    HTTPVersion     string      `json:"http_version"` // "auto"|"1.1"|"2" (acepta alias "1", "http2", "h2")
+    HTTPVersion     string      `json:"http_version"` // "auto"|"1.1"|"2"|"3"|"3only" (alias: "1", "1.1", "http/1.1", "h1", "2", "2.0", "http/2", "http/2.0", "h2", "3", "3.0", "http/3", "http/3.0", "h3"; estricto: "3only", "h3only", "http/3only", "http/3-only")
     DisableHTTP2    bool        `json:"disable_http2"`
     DisableDefaultHeaders bool  `json:"disable_default_headers"` // solo las cabeceras del usuario
     CACertFile      string      `json:"ca_cert"` // PEM de CA (verify="ruta.pem"); "" = raíces del sistema
@@ -93,7 +107,7 @@ type Response struct {
     Headers [][2]string
     Body    io.ReadCloser   // el llamador cierra
     FinalURL string
-    Proto   string          // "HTTP/2.0" | "HTTP/1.1"
+    Proto   string          // "HTTP/3.0" | "HTTP/2.0" | "HTTP/1.1"
     ConnInfo ConnInfo
     Size    int64           // bytes del cuerpo YA descomprimido; -1 si no se conoce
 }
@@ -124,6 +138,7 @@ Reglas:
   sustituye al default **en su mismo sitio**; las cabeceras que el perfil no
   conoce se añaden al final, en el orden del usuario. Los nombres viajan en
   Title-Case por HTTP/1.1 y en minúsculas por HTTP/2 (fhttp lo normaliza).
+- HTTP/3: `"3"` intenta QUIC en URLs `https` y, si falla, cae a HTTP/2/1.1 (por el mismo proxy TCP si aplica); `"3only"` no hace fallback y rechaza `http://` con `invalid_url`. `"auto"` sigue siendo H2/H1 sobre TCP. Proxies `socks5://`/`socks5h://` usan UDP ASSOCIATE; `http://`/`https://` son TCP-only y nunca mandan UDP directo.
 - Errores: `*core.Error{Kind: "timeout"|"connect"|"tls"|"proxy"|"too_many_redirects"|"invalid_url"|"read"|"unknown", Msg: "...", URL: "..."}` e implementa `error`.
 - Cero `panic` que cruce la ABI: todo se recupera dentro de `Do`.
 
@@ -184,7 +199,7 @@ Notas de implementación obligatorias:
   "allow_redirects": true,
   "max_redirects": 10,
   "proxy": "",
-  "http_version": "auto",
+  "http_version": "auto",   // "auto" | "1.1" | "2" | "3" | "3only" (o alias)
   "stream": false,
   "omit_headers": ["sec-fetch-user"]
 }

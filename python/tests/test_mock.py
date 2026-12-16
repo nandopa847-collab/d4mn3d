@@ -968,3 +968,16 @@ def test_session_level_redirect_and_retry_defaults(monkeypatch: pytest.MonkeyPat
         # allow_redirects=False still returns the 3xx hop.
         response = session.get("https://example.com/start", allow_redirects=False)
         assert response.status_code == 302
+
+
+def test_http3_version_aliases_reach_the_bridge() -> None:
+    with Session(http_version="h3") as session:
+        assert session.http_version == "3"
+        response = session.get("https://example.test/echo")
+        assert _sent_request(response)["http_version"] == "3"
+
+        response = session.get("https://example.test/echo", http_version="http/3-only")
+        assert _sent_request(response)["http_version"] == "3only"
+
+    with Session(http_version="http/3.0") as session:
+        assert session.http_version == "3"

@@ -81,8 +81,12 @@ Cada perfil define, **de forma coherente entre sí**:
 3. **Autodiagnóstico por capa.** `Session.diagnose()` pide a un endpoint de eco qué
    ven el servidor (JA3, JA4, SETTINGS, orden de cabeceras, protocolo) y lo compara
    con el baseline del perfil. Dice *en qué capa* te detectan, en vez de adivinar.
-4. **HTTP/3 (QUIC)** con parámetros de transporte por perfil (F2). Ni `curl_cffi`
-   lo tiene. Requiere `quic-go` + utls; es un motor aparte, no un flag.
+4. **HTTP/3 (QUIC)** con parámetros de transporte por perfil (F2, implementado).
+   Ni `curl_cffi` lo tiene. Usa un fork local de `quic-go` + `utls` con
+   ClientHello/TP/SETTINGS/GREASE/PRIORITY_UPDATE por familia; modo `"3"` con
+   fallback a H2/H1 y `"3only"` estricto. Safari H3 usa supuestos conservadores
+   (sin captura directa). Sobre proxies TCP-only no se manda UDP directo: se cae
+   a H2/H1 por el mismo proxy o falla en estricto.
 5. **Capa 4 enchufable.** Turnstile/JS **no se resuelve sin navegador**, y eso no es
    una limitación de esta librería sino del protocolo. Se expone
    `Session(solver=callable|url)` para conectar un solver externo (el que ya exista)
@@ -101,10 +105,13 @@ Cada perfil define, **de forma coherente entre sí**:
   `SKIP` en Chromium, GREASE normalizado); cookies persistentes en
   `cookies.txt`; `verify=<ruta CA>` también en HTTP/2; `impersonate=` por
   petición; coherencia de cabeceras por salto de redirección.
-- **F2 (en curso):** HTTP/3/QUIC con parámetros de transporte por perfil,
-  proxies con rotación, multipart por streaming, timeouts finos y cancelación.
-  (Multipart en memoria, reintentos, `auth`, redirecciones con `history`,
-  cookies persistentes y la fachada estilo curl_cffi ya están hechos.)
+- **F2 (en curso):** HTTP/3/QUIC con parámetros de transporte por perfil ya
+  implementado (Chrome 155 / Firefox 144-155 capturados; Safari conservador;
+  fallback H2/H1 y solo HTTPS estricto; proxy SOCKS5 UDP ASSOCIATE con rechazo
+  explícito de UDP directo). Quedan proxies con rotación, multipart por
+  streaming, timeouts finos y cancelación. (Multipart en memoria, reintentos,
+  `auth`, redirecciones con `history`, cookies persistentes y la fachada estilo
+  curl_cffi ya están hechos.)
 - **F3 (en curso):** CI (`.github/workflows/ci.yml`), documentación pública,
   empaquetado (wheels manylinux) y build reproducible del `.so` por plataforma.
 

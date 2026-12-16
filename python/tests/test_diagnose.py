@@ -230,3 +230,12 @@ def test_non_chromium_keeps_ja3_strict() -> None:
     assert diagnosis.ok is False
     ja3 = next(row for row in diagnosis.rows if row["path"] == "tls.ja3_hash")
     assert ja3["status"] == "DIFF"
+
+
+def test_alpn_fallback_maps_http3_versions() -> None:
+    from tlsforge.diagnose import _alpn
+
+    for version in ("h3", "HTTP/3", "http/3.0"):
+        assert _alpn({"http_version": version}, {}) == ["h3"]
+    assert _alpn({"http_version": "h2"}, {}) == ["h2"]
+    assert _alpn({"http_version": "HTTP/1.1"}, {}) == ["http/1.1"]

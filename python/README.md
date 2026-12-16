@@ -1,7 +1,7 @@
 # tlsforge (Python)
 
 Cliente HTTP con **impersonación de navegador real**: ClientHello (JA3/JA4),
-fingerprint HTTP/2 y orden de cabeceras. La API es deliberadamente parecida a
+fingerprint HTTP/2, HTTP/3 (QUIC) y orden de cabeceras. La API es deliberadamente parecida a
 `requests` / `curl_cffi`; el paquete es Python puro (stdlib + `ctypes`) y el
 motor vive en `libtlsforge.so`.
 
@@ -72,6 +72,9 @@ s.close()
 - `proxies=` acepta el dict estilo requests (`{"http": ..., "https": ...}`);
   `proxy=` acepta una URL o una lista que rota round-robin por petición
   (esquemas `http`, `https`, `socks5`, `socks5h`, con `user:pass@`).
+- `http_version=` acepta `"auto"` (defecto: HTTP/2 -> HTTP/1.1 por TCP), `"2"`,
+  `"1.1"`, `"3"`/`"h3"`/`"http/3"` (prefiere HTTP/3 y cae a HTTP/2/1.1) y
+  `"3only"` (solo HTTP/3, sin fallback). También por petición.
 - `content=` (cuerpo crudo, alias de `data=bytes`), `referer=`, `max_redirects=`
   por petición o en `Session(max_redirects=...)`, `retries=`/`retry_delay=` como
   defaults de sesión, y mutar `session.headers` después de crear la sesión
@@ -122,6 +125,24 @@ Cada llamada abre y cierra su propia sesión (como `requests.api`); usa
 `Session` si quieres reutilizar conexiones. Los nombres tipo curl_cffi también
 valen: `chrome155`, `chrome120`, `chrome133`, `safari27_2`, `safari15_5`, `firefox155`, además de
 `chrome`, `firefox`, `safari`, `ios`.
+
+### HTTP/3
+
+```python
+with Session(impersonate="chrome_155", http_version="3") as s:
+    r = s.get("https://cloudflare-quic.com/")
+    print(r.http_version, r.conn_info["alpn"])   # "HTTP/3.0" "h3"
+
+# Estricto: sin fallback TCP; error si no se negocia QUIC
+with Session(impersonate="firefox_155", http_version="3only") as s:
+    r = s.get("https://cloudflare-quic.com/")
+```
+
+Con `http_version="3"` se intenta QUIC y, si falla, se reintenta sobre
+HTTP/2/1.1 por TCP (o por el mismo proxy si es TCP-only). `"3only"` no hace
+fallback. Los proxies `socks5://`/`socks5h://` con UDP ASSOCIATE pueden
+transportar QUIC; los `http://`/`https://` son TCP-only y en modo `"3"` caen a
+HTTP/2/1.1 sin filtrar UDP directo.
 
 ### Async
 
@@ -217,7 +238,7 @@ Los tests usan un `.so` falso (`tests/mocklib.c`) que implementa las funciones
 ## Limitaciones (v1)
 
 - Linux x86_64 (fuente portable; cada plataforma necesita su `.so`).
-- Sin HTTP/3 (QUIC) todavía: se negocia HTTP/2 o HTTP/1.1 por TCP.
+- HTTP/3 requiere un servidor/proxy con QUIC; sobre proxies TCP-only se usa HTTP/2/1.1.
 - Multipart y cuerpos se arman en memoria; sin streaming de subida.
 - Sin rotación de proxies integrada (un proxy por sesión o por petición).
 - El hook de solver no incluye ningún solver: se lo conectas tú.
