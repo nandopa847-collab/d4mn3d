@@ -89,16 +89,21 @@ func (s *Session) Close() error
 
 // ---------- Petición ----------
 type Request struct {
-    Method          string      `json:"method"`
-    URL             string      `json:"url"`
-    Headers         [][2]string `json:"headers"`      // orden del usuario; se respeta
-    BodyB64         string      `json:"body_b64"`     // base64 estándar, "" = sin cuerpo
-    TimeoutMS       int         `json:"timeout_ms"`   // 0 = el de la sesión
-    AllowRedirects  *bool       `json:"allow_redirects"`
-    MaxRedirects    int         `json:"max_redirects"`
-    Proxy           string      `json:"proxy"`        // sobrescribe el de la sesión
-    HTTPVersion     string      `json:"http_version"`
-    Stream          bool        `json:"stream"`
+    Method           string      `json:"method"`
+    URL              string      `json:"url"`
+    Headers          [][2]string `json:"headers"`       // orden del usuario; se respeta
+    BodyB64          string      `json:"body_b64"`      // base64 estándar, "" = sin cuerpo
+    TimeoutMS        int         `json:"timeout_ms"`    // 0 = el de la sesión
+    ConnectTimeoutMS int         `json:"connect_timeout_ms"` // 0 = el de la sesión
+    AllowRedirects   *bool       `json:"allow_redirects"`
+    MaxRedirects     int         `json:"max_redirects"`
+    Proxy            string      `json:"proxy"`         // sobrescribe el de la sesión
+    HTTPVersion      string      `json:"http_version"`
+    Stream           bool        `json:"stream"`
+    CancelID         string      `json:"cancel_id"`     // damned_request_cancel desde otro hilo
+    ContentLength    int64       `json:"content_length"` // 0 = desconocido (chunked)
+    BodyStream       io.ReadCloser `json:"-"`           // tubería de subida del puente
+    OmitHeaders      []string    `json:"omit_headers"`  // defaults del perfil a suprimir
 }
 
 // ---------- Respuesta ----------
@@ -139,7 +144,10 @@ Reglas:
   conoce se añaden al final, en el orden del usuario. Los nombres viajan en
   Title-Case por HTTP/1.1 y en minúsculas por HTTP/2 (fhttp lo normaliza).
 - HTTP/3: `"3"` intenta QUIC en URLs `https` y, si falla, cae a HTTP/2/1.1 (por el mismo proxy TCP si aplica); `"3only"` no hace fallback y rechaza `http://` con `invalid_url`. `"auto"` sigue siendo H2/H1 sobre TCP. Proxies `socks5://`/`socks5h://` usan UDP ASSOCIATE; `http://`/`https://` son TCP-only y nunca mandan UDP directo.
-- Errores: `*core.Error{Kind: "timeout"|"connect"|"tls"|"proxy"|"too_many_redirects"|"invalid_url"|"read"|"unknown", Msg: "...", URL: "..."}` e implementa `error`.
+- Timeouts: `timeout_ms` es inactividad, no duración total. Cubre la espera de cabeceras (se reinicia con cada avance de subida) y cada lectura del cuerpo; una transferencia lenta pero activa no expira. `connect_timeout_ms` cubre DNS/TCP/proxy/TLS/handshake QUIC. En HTTP/2 el dial de `fhttp2.Transport` no recibe el contexto de la petición: ahí se aplica el `ConnectTimeoutMS` de la sesión (limitación conocida).
+- Cancelación: `damned_request_cancel(s, cancel_id)` aborta una petición en vuelo (cabeceras, cuerpo o subida) y `Do` devuelve `Kind: "cancelled"`. Python mapea ese kind a `DamnedCancelled`.
+- Subida en streaming: Python crea la tubería con `damned_upload_new`, la escribe con `damned_upload_write`, y cierra con `damned_upload_close` (o `damned_upload_fail` si la fuente falla); el JSON lleva `body_upload` y, si se conoce, `content_length`. `damned_request` transfiere la propiedad del lector al handle de respuesta: se libera en `damned_response_close` (o en el propio `damned_request` si falla). Python **nunca** llama `damned_upload_release` tras un `damned_request` correcto; solo en el camino de error antes de transferir.
+- Errores: `*core.Error{Kind: "timeout"|"connect"|"tls"|"proxy"|"too_many_redirects"|"invalid_url"|"read"|"cancelled"|"unknown", Msg: "...", URL: "..."}` e implementa `error`.
 - Cero `panic` que cruce la ABI: todo se recupera dentro de `Do`.
 
 ---
@@ -160,6 +168,14 @@ char*  damned_session_error(void* s);                 // último error, "" si no
 char*  damned_session_id(void* s);                    // uuid corto, para debug
 
 void*  damned_request(void* s, const char* request_json); // NULL si error
+void   damned_request_cancel(void* s, const char* cancel_id); // aborta una petición en vuelo
+
+void*  damned_upload_new(void);                        // tubería de subida (lector nativo)
+long long damned_upload_write(void* u, const char* buf, long long len); // escritos o -1
+void   damned_upload_close(void* u);                   // EOF; solo cierra el escritor
+void   damned_upload_fail(void* u, const char* msg);   // error de la fuente -> lector
+void   damned_upload_release(void* u);                 // libera el handle (lado lector)
+
 int    damned_response_status(void* r);
 char*  damned_response_headers(void* r);   // JSON: [["name","value"], ...] en orden
 char*  damned_response_url(void* r);
@@ -196,11 +212,15 @@ Notas de implementación obligatorias:
   "headers": [["accept", "*/*"], ["accept-language", "es-ES,es;q=0.9"]],
   "body_b64": "",
   "timeout_ms": 30000,
+  "connect_timeout_ms": 10000,
   "allow_redirects": true,
   "max_redirects": 10,
   "proxy": "",
   "http_version": "auto",   // "auto" | "1.1" | "2" | "3" | "3only" (o alias)
   "stream": false,
+  "cancel_id": "",          // id opaco de la petición para damned_request_cancel
+  "body_upload": "",        // handle decimal de damned_upload_new, "" = sin streaming
+  "content_length": 0,      // 0 = desconocido -> chunked
   "omit_headers": ["sec-fetch-user"]
 }
 ```
@@ -248,9 +268,11 @@ async with AsyncSession(impersonate="safari_18_0") as s:
 Requisitos:
 - `damned/_ffi.py`: carga del `.so` (busca en `DAMNED_LIB`, luego `dist/`, luego junto al paquete), declara `argtypes/restype`, envuelve strings y handles.
 - `Response`: `.status_code`, `.headers` (case-insensitive, multi-valor), `.content` (bytes), `.text` (decodifica por charset del header o utf-8), `.json()`, `.url`, `.http_version`, `.conn_info`, `.ok`, `.raise_for_status()`, `.iter_content(chunk_size)`, `.iter_lines()`, `.cookies`, `.history`, `.elapsed`, `.close()`, y de contexto.
-- Errores: `DamnedError` base; `DamnedTimeout`, `DamnedConnectError`, `DamnedTLSError`, `DamnedProxyError`, `DamnedRedirectError`; `raise_for_status` lanza `HTTPError` con `.response`.
-- `Session.request(method, url, headers=..., data=..., json=..., content=..., params=..., auth=..., cookies=..., files=..., retries=..., retry_delay=..., max_redirects=..., referer=..., proxy=..., proxies=..., impersonate=..., **kw)` + atajos `get/post/put/patch/delete/head/options`. `Session` acepta además `proxies=`, `max_redirects=`, `retries=`, `retry_delay=`, `cookies=`, `impersonate=` por petición y cabeceras de sesión mutables (`session.headers` se fusiona bajo las de la petición en cada envío).
+- Errores: `DamnedError` base; `DamnedTimeout`, `DamnedConnectError`, `DamnedTLSError`, `DamnedProxyError`, `DamnedRedirectError`, `DamnedCancelled`; `raise_for_status` lanza `HTTPError` con `.response`.
+- `Session.request(method, url, headers=..., data=..., json=..., content=..., params=..., auth=..., cookies=..., files=..., retries=..., retry_delay=..., max_redirects=..., referer=..., proxy=..., proxies=..., impersonate=..., timeout=..., cancel_event=..., **kw)` + atajos `get/post/put/patch/delete/head/options`. `Session` acepta además `proxies=`, `max_redirects=`, `retries=`, `retry_delay=`, `cookies=`, `impersonate=` por petición y cabeceras de sesión mutables (`session.headers` se fusiona bajo las de la petición en cada envío).
 - `params` → query string con `urllib.parse`; `json=` → body + `content-type: application/json`; `data=` dict → `application/x-www-form-urlencoded`; bytes/str → tal cual; `files=` → `multipart/form-data` (content-type adivinado por extensión si no se da).
+- Streaming de subida: `files=` y `data=<fichero/iterable>` se envían por trozos de 64 KiB a través de la tubería nativa (`body_upload`), sin cargar el archivo en memoria. Las fuentes seekable se rebobinan por intento (reintento o 307/308); una fuente no seekable no se puede repetir y lanza `DamnedError` en vez de enviar bytes truncados. Los bytes de `data=`/`content=` sí van en `body_b64`.
+- `timeout=` acepta segundos o `(connect, read)`. `connect` cubre DNS/TCP/proxy/TLS y el handshake QUIC; `read` es inactividad: se reinicia con cada avance de subida y con cada lectura del cuerpo. `cancel_event=` (`threading.Event`) aborta una petición en vuelo (cabeceras, cuerpo o subida) y lanza `DamnedCancelled`; cancelar una tarea de `AsyncSession` hace lo mismo.
 - `auth=` → `Authorization: Basic ...`; `cookies=` añade cookies a esa petición encima del jar.
 - `headers` se preserva **en orden** (dict de Python conserva inserción). El orden importa: es parte del fingerprint. `default_headers=False` desactiva los defaults del perfil.
 - Cookies: **las posee Python** (`damned/cookies.py`), no Go. El core no lleva `cookiejar` (si lo llevara, cada cookie viajaría dos veces). El jar replica reglas de navegador: parser propio de `Set-Cookie` (valores entrecomillados, `=` dentro del valor, varias cabeceras, fechas RFC 6265), cookie host-only vs domain, path por defecto y matching de path, `Secure`, `Expires`/`Max-Age` (con borrado), `HttpOnly`, `SameSite`, prefijos `__Host-`/`__Secure-`, rechazo de `Domain` que sea sufijo público (PSL incluida en `_data/public_suffix_list.dat.gz`) o que cruce de host, reemplazo conservando el orden de creación, orden de envío por path más largo y luego creación (como Chromium), límites por dominio (180) y globales (3000) con desalojo LRU. `Response.cookies` usa el mismo parser. API tipo `curl_cffi`: `set/get/get_dict/update/delete/clear`, dict-like; `cookies=` por petición sobrescribe cookies del jar con el mismo nombre; un rango `Set-Cookie` en un salto de redirección se aplica antes del siguiente salto. En redirecciones a otro host se eliminan `authorization`, `proxy-authorization` y una cabecera `cookie` manual.

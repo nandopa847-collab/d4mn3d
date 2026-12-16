@@ -120,6 +120,7 @@ Cada perfil define, **de forma coherente entre sí**:
 ## Riesgos conocidos
 
 - `utls`/`fhttp` cambian de API entre versiones: pinear versiones y aislar en `core/profile.go`.
+- HTTP/2: `fhttp2.Transport.DialTLS` no recibe el contexto de la petición, así que el `connect_timeout` por petición no llega al dial; en H2 se aplica el timeout de conexión de la sesión. En H1/H3 sí se respeta el de la petición.
 - Los perfiles caducan (Chrome se actualiza cada 4 semanas): el catálogo y sus baselines se actualizan por separado; `internal/legacyprofiles` es una foto fija de compatibilidad y no debe recibir perfiles nuevos.
 - Un fingerprint TLS correcto con HTTP/2 incoherente **también** se detecta. Por eso `fhttp` es obligatorio, no opcional.
 - c-shared con cgo no permite `-race` ni `CGO_ENABLED=0`; documentar.
