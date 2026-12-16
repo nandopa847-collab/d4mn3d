@@ -9,7 +9,7 @@ import "C"
 import "unsafe"
 
 // Version is reported by damned_version; set with -ldflags -X.
-var Version = "0.1.0-dev"
+var Version = "0.1.1-dev"
 
 // main is required by -buildmode=c-shared; it never runs.
 func main() {}
