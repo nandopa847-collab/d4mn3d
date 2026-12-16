@@ -21,7 +21,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_BIN = REPO_ROOT / "benchmarks" / ".bin" / "benchserver"
-PROFILE = "chrome_152"  # versión con perfil equivalente en los tres clientes
+PROFILE = "chrome_155"
 
 # Origin server
 
@@ -138,7 +138,6 @@ class DamnedAdapter(Adapter):
 class CurlCffiAdapter(Adapter):
     name = "curl_cffi"
     _TARGETS = {
-        "chrome_152": "chrome152",
         "chrome_155": "chrome152",
         "firefox_155": "firefox155",
         "safari_27_2": "safari270",
@@ -178,7 +177,6 @@ class CurlCffiAdapter(Adapter):
 class PrimpAdapter(Adapter):
     name = "primp"
     _TARGETS = {
-        "chrome_152": "chrome_152",
         "chrome_155": "chrome_155",
         "firefox_155": "firefox_153",
         "safari_27_2": "safari_26",

@@ -213,6 +213,7 @@ func init() {
 			}),
 			HTTP2: h2,
 			HTTP3: firefoxHTTP3Spec(),
+			ECH:   true,
 		}
 	}
 	safariH2 := func() *HTTP2Spec {

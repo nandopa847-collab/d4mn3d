@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 
-	profiles "damned/internal/legacyprofiles"
-	"github.com/bogdanfinn/fhttp/http2"
 	tls "github.com/bogdanfinn/utls"
 )
 
@@ -41,13 +39,15 @@ type HTTP2Spec struct {
 
 // Profile is a browser we can impersonate.
 type Profile struct {
-	Name           string
-	Family         string
-	Version        string
-	ClientHello    tls.ClientHelloID
-	ALPN           []string
-	HTTP2          *HTTP2Spec
-	HTTP3          *HTTP3Spec
+	Name        string
+	Family      string
+	Version     string
+	ClientHello tls.ClientHelloID
+	ALPN        []string
+	HTTP2       *HTTP2Spec
+	HTTP3       *HTTP3Spec
+	// ECH is true when the profile offers Encrypted Client Hello.
+	ECH            bool
 	HeaderOrder    []string
 	DefaultHeaders [][2]string
 	// Platform is the OS the profile claims to be ("Linux", "macOS", "iOS", ...).
@@ -57,11 +57,7 @@ type Profile struct {
 }
 
 // familiesByLen is longest-first so "safari_ios" wins over "safari".
-var familiesByLen = []string{
-	"safari_ios", "safari_ipad", "cloudscraper", "zalando_android_mobile",
-	"zalando_ios_mobile", "nike_android_mobile", "nike_ios_mobile",
-	"chrome", "firefox", "safari", "opera", "edge", "brave",
-}
+var familiesByLen = []string{"safari_ios", "chrome", "firefox", "safari"}
 
 // aliases maps short profile names to their family.
 var aliases = map[string]string{
@@ -69,11 +65,6 @@ var aliases = map[string]string{
 	"firefox": "firefox",
 	"safari":  "safari",
 	"ios":     "safari_ios",
-	"ipad":    "safari_ipad",
-	"edge":    "edge",
-	"opera":   "opera",
-	"brave":   "brave",
-	"android": "zalando_android_mobile",
 	"default": "chrome",
 }
 
@@ -87,10 +78,7 @@ var (
 // knownProfiles is the set of canonical profile names.
 func knownProfiles() map[string]bool {
 	knownOnce.Do(func() {
-		known = make(map[string]bool, len(ownCatalog)+len(profiles.MappedTLSClients))
-		for name := range profiles.MappedTLSClients {
-			known[name] = true
-		}
+		known = make(map[string]bool, len(ownCatalog))
 		for name := range ownCatalog {
 			known[name] = true
 		}
@@ -102,25 +90,12 @@ func knownProfiles() map[string]bool {
 func latestByFamily() map[string]string {
 	latestOnce.Do(func() {
 		latest = make(map[string]string)
-		consider := func(name string, owned bool) {
-			if strings.HasSuffix(name, "_PSK") {
-				return // PSK variants are resumption profiles, not aliases
-			}
+		for name := range ownCatalog {
 			fam := familyOf(name)
 			cur, ok := latest[fam]
 			if !ok || versionGreater(versionOf(name), versionOf(cur)) {
 				latest[fam] = name
-				return
 			}
-			if owned && versionOf(name) == versionOf(cur) {
-				latest[fam] = name
-			}
-		}
-		for name := range profiles.MappedTLSClients {
-			consider(name, false)
-		}
-		for name := range ownCatalog {
-			consider(name, true)
 		}
 	})
 	return latest
@@ -159,7 +134,6 @@ func versionOf(name string) string {
 	fam := familyOf(name)
 	rest := strings.TrimPrefix(name, fam)
 	rest = strings.TrimPrefix(rest, "_")
-	rest = strings.TrimSuffix(rest, "_PSK")
 
 	var nums []string
 	for _, part := range strings.Split(rest, "_") {
@@ -171,7 +145,7 @@ func versionOf(name string) string {
 	return strings.Join(nums, ".")
 }
 
-// ResolveAlias returns the canonical upstream name for name (or name itself).
+// ResolveAlias returns the canonical profile name for name (or name itself).
 func ResolveAlias(name string) string {
 	key := strings.ToLower(strings.TrimSpace(name))
 	if key == "" {
@@ -185,7 +159,7 @@ func ResolveAlias(name string) string {
 			return exact
 		}
 	}
-	// Accept "chrome133" / "chrome-133" / "safari15_5" style.
+	// Accept "chrome155" / "chrome-155" / "safari27_2" style.
 	normalized := strings.NewReplacer("-", "_", " ", "_").Replace(key)
 	if knownProfiles()[normalized] {
 		return normalized
@@ -198,7 +172,7 @@ func ResolveAlias(name string) string {
 	return key
 }
 
-// insertVersionSeparator normalizes names like "chrome133" to "chrome_133".
+// insertVersionSeparator normalizes names like "chrome155" to "chrome_155".
 func insertVersionSeparator(name string) string {
 	for i := 1; i < len(name); i++ {
 		prev, cur := name[i-1], name[i]
@@ -222,45 +196,24 @@ func ProfileNames() []string {
 // ProfileByName builds the profile, including its header defaults.
 func ProfileByName(name string) (*Profile, error) {
 	key := ResolveAlias(name)
-	// Owned catalog first: these profiles are verified against real captures.
-	if owned, ok := catalogProfileByName(key); ok {
-		return buildOwnedProfile(owned)
-	}
-	cp, ok := profiles.MappedTLSClients[key]
+	owned, ok := catalogProfileByName(key)
 	if !ok {
 		return nil, &Error{Kind: "unknown", Msg: fmt.Sprintf("unknown profile %q (try %q)", name, latestByFamily()["chrome"])}
 	}
-
-	p := &Profile{
-		Name:        key,
-		Family:      familyOf(key),
-		Version:     versionOf(key),
-		ClientHello: cp.GetClientHelloId(),
-		ALPN:        []string{"h2", "http/1.1"},
-		HTTP2:       buildHTTP2Spec(cp),
-		HTTP3:       buildLegacyHTTP3(key, cp),
-	}
-	p.DefaultHeaders, p.HeaderOrder = defaultsFor(key, p.Family, p.Version)
-	p.Platform = platformFor(p.Family)
-	p.ShuffleExtensions = isChromiumFamily(p.Family) && parseMajor(p.Version) >= 106
-	return p, nil
+	return buildOwnedProfile(owned)
 }
 
 func isChromiumFamily(family string) bool {
-	switch family {
-	case "chrome", "edge", "opera", "brave":
-		return true
-	}
-	return false
+	return family == "chrome"
 }
 
 func platformFor(family string) string {
-	switch {
-	case family == "safari_ios" || family == "safari_ipad":
+	switch family {
+	case "safari_ios":
 		return "iOS"
-	case family == "safari":
+	case "safari":
 		return "macOS"
-	case isChromiumFamily(family) || family == "firefox":
+	case "chrome", "firefox":
 		return "Linux"
 	}
 	return ""
@@ -275,59 +228,8 @@ func parseMajor(version string) int {
 	return n
 }
 
-func buildHTTP2Spec(cp profiles.ClientProfile) *HTTP2Spec {
-	settings := cp.GetSettings()
-	if len(settings) == 0 {
-		return nil
-	}
-
-	spec := &HTTP2Spec{
-		WindowUpdate:      cp.GetConnectionFlow(),
-		PseudoOrder:       append([]string(nil), cp.GetPseudoHeaderOrder()...),
-		HeaderTableSize:   settings[http2.SettingHeaderTableSize],
-		InitialWindowSize: settings[http2.SettingInitialWindowSize],
-		InitialStreamID:   cp.GetStreamID(),
-	}
-
-	seen := make(map[uint16]bool, len(settings))
-	for _, id := range cp.GetSettingsOrder() {
-		if v, ok := settings[id]; ok {
-			spec.Settings = append(spec.Settings, HTTP2Setting{ID: uint16(id), Value: v})
-			seen[uint16(id)] = true
-		}
-	}
-	// Anything upstream forgot to order still has to go out; keep it stable.
-	rest := make([]uint16, 0, len(settings))
-	for id := range settings {
-		if !seen[uint16(id)] {
-			rest = append(rest, uint16(id))
-		}
-	}
-	sort.Slice(rest, func(i, j int) bool { return rest[i] < rest[j] })
-	for _, id := range rest {
-		spec.Settings = append(spec.Settings, HTTP2Setting{ID: id, Value: settings[http2.SettingID(id)]})
-	}
-
-	for _, pr := range cp.GetPriorities() {
-		spec.Priorities = append(spec.Priorities, HTTP2Priority{
-			StreamID:  pr.StreamID,
-			StreamDep: pr.PriorityParam.StreamDep,
-			Weight:    pr.PriorityParam.Weight,
-			Exclusive: pr.PriorityParam.Exclusive,
-		})
-	}
-	if hp := cp.GetHeaderPriority(); hp != nil {
-		spec.HeaderPriority = &HTTP2Priority{
-			StreamDep: hp.StreamDep,
-			Weight:    hp.Weight,
-			Exclusive: hp.Exclusive,
-		}
-	}
-	return spec
-}
-
 // defaultsFor returns the profile's default headers and their send order.
-func defaultsFor(name, family, version string) ([][2]string, []string) {
+func defaultsFor(family, version string) ([][2]string, []string) {
 	major := parseMajor(version)
 
 	switch family {
@@ -355,7 +257,7 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 			"sec-fetch-site", "sec-fetch-user", "priority", "te",
 		}
 
-	case "safari_ios", "safari_ipad", "safari":
+	case "safari_ios", "safari":
 		device := "Macintosh; Intel Mac OS X 10_15_7"
 		suffix, engine := "", "605.1.15"
 		if family == "safari_ios" {
@@ -365,9 +267,6 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 				iosVersion = "18_7"
 			}
 			device = fmt.Sprintf("iPhone; CPU iPhone OS %s like Mac OS X", iosVersion)
-			suffix, engine = " Mobile/15E148", "604.1"
-		} else if family == "safari_ipad" {
-			device = fmt.Sprintf("iPad; CPU OS %s like Mac OS X", strings.ReplaceAll(version, ".", "_"))
 			suffix, engine = " Mobile/15E148", "604.1"
 		}
 		ua := fmt.Sprintf("Mozilla/5.0 (%s) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/%s%s Safari/%s", device, version, suffix, engine)
@@ -408,30 +307,11 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 			"accept", "sec-fetch-site", "accept-encoding", "sec-fetch-mode",
 			"user-agent", "accept-language", "sec-fetch-dest",
 		}
-
-	case "okhttp", "zalando_android_mobile", "nike_android_mobile", "mesh_android":
-		return [][2]string{
-			{"user-agent", "okhttp/4.12.0"},
-			{"accept-encoding", "gzip"},
-		}, []string{"user-agent", "accept-encoding"}
 	}
 
-	// Chrome / Chromium family: chrome, edge, opera, brave, zalando_ios...
 	ua := fmt.Sprintf("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36", version)
-	product := "Google Chrome"
-	switch family {
-	case "edge":
-		product = "Microsoft Edge"
-		ua = fmt.Sprintf("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36 Edg/%s.0.0.0", version, version)
-	case "opera":
-		product = "Opera"
-		ua = fmt.Sprintf("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/%s.0.0.0 Safari/537.36 OPR/%s.0.0.0", version, version)
-	case "brave":
-		product = "Brave"
-	}
-
 	pairs := [][2]string{
-		{"sec-ch-ua", secCHUA(product, major)},
+		{"sec-ch-ua", secCHUA("Google Chrome", major)},
 		{"sec-ch-ua-mobile", "?0"},
 		{"sec-ch-ua-platform", `"Linux"`},
 		{"upgrade-insecure-requests", "1"},
@@ -464,31 +344,54 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 	return pairs, order
 }
 
-// secCHUA builds the sec-ch-ua value Chrome sends for a major version.
-func secCHUA(product string, major int) string {
+type chromeBrand struct {
+	name  string
+	short string
+	full  string
+}
+
+func chromeBrands(product string, major int) []chromeBrand {
 	chars := []byte{' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'}
 	gver := []string{"8", "99", "24"}[major%3]
 	grease := "Not" + string(chars[major%11]) + "A" + string(chars[(major+1)%11]) + "Brand"
+	full := fmt.Sprintf("%d.0.0.0", major)
 
-	base := []string{
-		fmt.Sprintf(`"%s";v="%s"`, grease, gver),
-		fmt.Sprintf(`"Chromium";v="%d"`, major),
-		fmt.Sprintf(`"%s";v="%d"`, product, major),
+	base := []chromeBrand{
+		{grease, gver, gver + ".0.0.0"},
+		{"Chromium", fmt.Sprintf("%d", major), full},
+		{product, fmt.Sprintf("%d", major), full},
 	}
-
 	if product != "Google Chrome" {
-		// Branded Chromium derivatives keep the conventional order.
-		return strings.Join([]string{base[0], base[1], base[2]}, ", ")
+		return base
 	}
-
 	orders := [6][3]int{
 		{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
 		{1, 2, 0}, {2, 0, 1}, {2, 1, 0},
 	}
 	order := orders[major%6]
-	out := make([]string, 3)
+	out := make([]chromeBrand, 3)
 	for i := 0; i < 3; i++ {
 		out[order[i]] = base[i]
+	}
+	return out
+}
+
+// secCHUA builds the sec-ch-ua value Chrome sends for a major version.
+func secCHUA(product string, major int) string {
+	brands := chromeBrands(product, major)
+	out := make([]string, len(brands))
+	for i, brand := range brands {
+		out[i] = fmt.Sprintf(`"%s";v="%s"`, brand.name, brand.short)
+	}
+	return strings.Join(out, ", ")
+}
+
+// secCHUAFullList builds the high-entropy full-version-list value.
+func secCHUAFullList(product string, major int) string {
+	brands := chromeBrands(product, major)
+	out := make([]string, len(brands))
+	for i, brand := range brands {
+		out[i] = fmt.Sprintf(`"%s";v="%s"`, brand.name, brand.full)
 	}
 	return strings.Join(out, ", ")
 }

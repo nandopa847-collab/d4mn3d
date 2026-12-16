@@ -86,7 +86,7 @@ def _header_values(pairs, name: str):
 
 # basics
 def test_get_basic() -> None:
-    with Session(impersonate="chrome_133") as session:
+    with Session(impersonate="chrome_155") as session:
         response = session.get("https://example.test/")
 
         assert isinstance(response.status_code, int)
@@ -426,7 +426,7 @@ def test_session_creation_failure_uses_tf_last_error() -> None:
 # async
 def test_async_session() -> None:
     async def run() -> None:
-        async with AsyncSession(impersonate="safari_26_3") as session:
+        async with AsyncSession(impersonate="safari_27_0") as session:
             assert not session.closed
             response = await session.get(
                 "https://example.test/echo", params={"q": "a b"}
@@ -488,7 +488,7 @@ def test_solver_retries_once_and_installs_cookies(monkeypatch: pytest.MonkeyPatc
         seen.append(challenge.kind)
         return {"cookies": {"cf_clearance": "abc"}, "headers": {"x-solved": "1"}}
 
-    session = Session(impersonate="chrome_133", solver=solver)
+    session = Session(impersonate="chrome_155", solver=solver)
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
 
     response = session.get("https://example.test/page")
@@ -512,7 +512,7 @@ def test_solver_none_response_keeps_challenge(monkeypatch: pytest.MonkeyPatch) -
             403, [("cf-mitigated", "challenge")], b"Just a moment...", url, "HTTP/2.0"
         )
 
-    session = Session(impersonate="chrome_133", solver=lambda challenge: None)
+    session = Session(impersonate="chrome_155", solver=lambda challenge: None)
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
 
     response = session.get("https://example.test/page")
@@ -532,7 +532,7 @@ def test_no_solver_never_retries(monkeypatch: pytest.MonkeyPatch) -> None:
             403, [("cf-mitigated", "challenge")], b"Just a moment...", url, "HTTP/2.0"
         )
 
-    session = Session(impersonate="chrome_133")
+    session = Session(impersonate="chrome_155")
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
 
     assert session.get("https://example.test/page").status_code == 403
@@ -548,7 +548,7 @@ def test_stream_skips_solver(monkeypatch: pytest.MonkeyPatch) -> None:
         calls.append(url)
         return Response(403, [], None, url, "HTTP/2.0")
 
-    session = Session(impersonate="chrome_133", solver=lambda challenge: "a=1")
+    session = Session(impersonate="chrome_155", solver=lambda challenge: "a=1")
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
 
     response = session.get("https://example.test/page", stream=True)
@@ -935,7 +935,7 @@ def _capture_redirect(monkeypatch: pytest.MonkeyPatch, location: str, status: in
             return Response(status, [("location", location)], b"", url, "HTTP/1.1")
         return Response(200, [], b"ok", url, "HTTP/1.1")
 
-    session = Session(impersonate="chrome_133")
+    session = Session(impersonate="chrome_155")
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
     return session, seen
 
@@ -1034,7 +1034,7 @@ def test_303_post_becomes_get_and_drops_body_headers(monkeypatch: pytest.MonkeyP
 def test_per_request_impersonate_uses_cached_alternate_handle(monkeypatch: pytest.MonkeyPatch) -> None:
     created: list = []
 
-    with Session(impersonate="chrome_133") as session:
+    with Session(impersonate="chrome_155") as session:
         original_new = session._lib.session_new
         original_close = session._lib.session_close
         closed: list = []
@@ -1050,27 +1050,52 @@ def test_per_request_impersonate_uses_cached_alternate_handle(monkeypatch: pytes
         monkeypatch.setattr(session._lib, "session_new", tracking_new)
         monkeypatch.setattr(session._lib, "session_close", tracking_close)
 
-        session.get("https://example.test/echo", impersonate="firefox_120")
-        session.get("https://example.test/echo", impersonate="firefox_120")
+        session.get("https://example.test/echo", impersonate="firefox_148")
+        session.get("https://example.test/echo", impersonate="firefox_148")
         session.get("https://example.test/echo")
 
         # Alternate profiles are cached; default requests use the session handle.
-        assert created == ["firefox_120"]
+        assert created == ["firefox_148"]
         assert len(session._alt_handles) == 1
 
     assert len(closed) >= 2
+
+
+def test_session_ech_config_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    captured: list = []
+
+    with Session() as base:
+        original_new = base._lib.session_new
+
+        def tracking_new(config):
+            captured.append(config)
+            return original_new(config)
+
+        monkeypatch.setattr(base._lib, "session_new", tracking_new)
+        created = Session(ech=True, doh="https://dns.example/dns-query", ech_config=b"\x00\x02\xfe\x0d")
+        try:
+            assert captured[-1]["ech"] is True
+            assert captured[-1]["doh"] == "https://dns.example/dns-query"
+            assert captured[-1]["ech_config_b64"] == base64.b64encode(b"\x00\x02\xfe\x0d").decode()
+        finally:
+            created.close()
+
+    with pytest.raises(ValueError):
+        Session(ech=True, ech_config="not base64!")
 
 
 def test_session_verify_path_sets_ca_cert(tmp_path) -> None:
     bundle = tmp_path / "ca.pem"
     bundle.write_text("-----BEGIN CERTIFICATE-----\n", encoding="utf-8")
 
-    with Session(impersonate="chrome_133", verify=str(bundle)) as session:
+    with Session(impersonate="chrome_155", verify=str(bundle)) as session:
         assert session.verify is True
         assert session.ca_cert == str(bundle)
         assert session._base_config["ca_cert"] == str(bundle)
 
-    with Session(impersonate="chrome_133", verify=False) as session:
+    with Session(impersonate="chrome_155", verify=False) as session:
         assert session.verify is False
         assert session.ca_cert is None
         assert session._base_config["ca_cert"] == ""
@@ -1078,12 +1103,12 @@ def test_session_verify_path_sets_ca_cert(tmp_path) -> None:
 
 def test_session_cookies_init_and_persistence(tmp_path) -> None:
     path = tmp_path / "jar.txt"
-    with Session(impersonate="chrome_133", cookies={"a": "1"}) as session:
+    with Session(impersonate="chrome_155", cookies={"a": "1"}) as session:
         assert session.cookies.get_dict() == {"a": "1"}
         session.cookies.set("b", "2", domain="example.com", path="/")
         session.save_cookies(path)
 
-    with Session(impersonate="chrome_133") as restored:
+    with Session(impersonate="chrome_155") as restored:
         assert restored.load_cookies(path) == 2
         assert restored.cookies.get("a") == "1"
         assert restored.cookies.get("b", domain="example.com") == "2"
@@ -1093,7 +1118,7 @@ def test_session_cookies_init_and_persistence(tmp_path) -> None:
 # curl_cffi parity: proxies, content/referer, live session headers
 def test_proxies_dict_and_rotation() -> None:
     session = Session(
-        impersonate="chrome_133",
+        impersonate="chrome_155",
         proxies={"https": ["http://p1:8080", "http://p2:8080"], "http": "http://plain:8080"},
     )
     with session:
@@ -1121,7 +1146,7 @@ def test_proxies_dict_and_rotation() -> None:
 
 
 def test_session_proxy_pool_rotates_once_per_request() -> None:
-    with Session(impersonate="chrome_133", proxy=["http://p1:1", "http://p2:2"]) as session:
+    with Session(impersonate="chrome_155", proxy=["http://p1:1", "http://p2:2"]) as session:
         first = _sent_request(session.get("https://example.com/echo"))
         second = _sent_request(session.get("https://example.com/echo"))
         assert first["proxy"] == "http://p1:1"
@@ -1129,7 +1154,7 @@ def test_session_proxy_pool_rotates_once_per_request() -> None:
 
 
 def test_live_session_headers_update_and_delete() -> None:
-    with Session(impersonate="chrome_133", headers={"x-init": "1"}) as session:
+    with Session(impersonate="chrome_155", headers={"x-init": "1"}) as session:
         first = _sent_request(session.get("https://example.com/echo"))
         assert dict(first["headers"])["x-init"] == "1"
 
@@ -1152,7 +1177,7 @@ def test_live_session_headers_update_and_delete() -> None:
 
 
 def test_content_and_referer_shorthands() -> None:
-    with Session(impersonate="chrome_133") as session:
+    with Session(impersonate="chrome_155") as session:
         sent = _sent_request(
             session.post(
                 "https://example.com/echo",
@@ -1175,7 +1200,7 @@ def test_session_level_redirect_and_retry_defaults(monkeypatch: pytest.MonkeyPat
         return Response(302, [("location", "/again")], b"", url, "HTTP/1.1")
 
     with Session(
-        impersonate="chrome_133", max_redirects=1, retries=1, retry_delay=0
+        impersonate="chrome_155", max_redirects=1, retries=1, retry_delay=0
     ) as session:
         monkeypatch.setattr(session, "_request_once", always_redirect.__get__(session))
         assert session.max_redirects == 1

@@ -45,39 +45,26 @@ firefox_144  firefox_147  firefox_148  firefox_153  firefox_154  firefox_155
 safari_26_0  safari_26_0_1  safari_27_0  safari_27_2  safari_ios_27_0
 ```
 
-Los nombres históricos de `tls-client v1.18.1` se conservan en una tabla de
-compatibilidad vendorizada (`internal/legacyprofiles`, BSD-3 con atribución),
-sin importar el módulo `tls-client`. Principales:
-
-```
-chrome_133   chrome_131   chrome_120   chrome_152   chrome_154
-firefox_120  safari_16_0  safari_ios_18_5  safari_ios_26_0  safari_ipad_15_6
-opera_91     brave_146    zalando_android_mobile  nike_ios_mobile
-```
-
-(`ProfileNames()` devuelve la unión completa.)
+`ProfileNames()` devuelve el catálogo completo.
 
 Alias aceptados: `chrome` → `chrome_155`, `firefox` → `firefox_155`,
 `safari` → `safari_27_2`, `ios` → `safari_ios_27_0`, `default` → `chrome_155`,
-`ipad`, `opera`, `brave`, `android`, y variantes `chrome155`/`safari27_2`.
+y variantes `chrome155`/`safari27_2`.
 Cada perfil define, **de forma coherente entre sí**:
 1. `utls.ClientHelloID` (ClientHello / JA3 / JA4).
 2. ALPN.
 3. Fingerprint HTTP/2: SETTINGS iniciales y su orden, WINDOW_UPDATE, PRIORITY, tamaño de frame, orden de pseudo-cabeceras, tabla HPACK.
 4. Orden de cabeceras por defecto (`HeaderOrder`) y valores por defecto de `user-agent`, `sec-ch-ua`, `accept`, etc.
-5. Si el perfil es HTTP/1.1-only (okhttp puede ir en h2; configurable).
 
 ## Qué hará a D4MN3D mejor que curl_cffi / primp
 
 1. **HTTP/2 exacto, no aproximado.** SETTINGS y su orden, WINDOW_UPDATE, PRIORITY,
    orden de pseudo-cabeceras y tabla HPACK por perfil. Es el fallo más común de
    `curl_cffi` (nghttp2 parcheado a medias).
-2. **Catálogo propio verificado, no una tabla ajena.** `core/catalog.go` define
-   los perfiles actuales (Chrome 155, Firefox 155, Safari 27.x) a partir de
-   capturas reales y los valida con `tests/baselines`; los nombres antiguos de
-   `tls-client` quedan como compatibilidad vendorizada sin dependencia del
-   módulo. Actualizar un navegador = añadir/ajustar su entrada y regenerar su
-   baseline, sin esperar a un fork de terceros.
+2. **Catálogo propio verificado.** `core/catalog.go` define los perfiles
+   actuales (Chrome 155, Firefox 155, Safari 27.x) a partir de capturas reales
+   y los valida con `tests/baselines`. Actualizar un navegador = añadir/ajustar
+   su entrada y regenerar su baseline.
 3. **Autodiagnóstico por capa.** `Session.diagnose()` pide a un endpoint de eco qué
    ven el servidor (JA3, JA4, SETTINGS, orden de cabeceras, protocolo) y lo compara
    con el baseline del perfil. Dice *en qué capa* te detectan, en vez de adivinar.
@@ -127,6 +114,6 @@ Cada perfil define, **de forma coherente entre sí**:
 
 - `utls`/`fhttp` cambian de API entre versiones: pinear versiones y aislar en `core/profile.go`.
 - HTTP/2: `fhttp2.Transport.DialTLS` no recibe el contexto de la petición, así que el `connect_timeout` por petición no llega al dial; en H2 se aplica el timeout de conexión de la sesión. En H1/H3 sí se respeta el de la petición.
-- Los perfiles caducan (Chrome se actualiza cada 4 semanas): el catálogo y sus baselines se actualizan por separado; `internal/legacyprofiles` es una foto fija de compatibilidad y no debe recibir perfiles nuevos.
+- Los perfiles caducan (Chrome se actualiza cada 4 semanas): el catálogo y sus baselines se actualizan por separado.
 - Un fingerprint TLS correcto con HTTP/2 incoherente **también** se detecta. Por eso `fhttp` es obligatorio, no opcional.
 - c-shared con cgo no permite `-race` ni `CGO_ENABLED=0`; documentar.

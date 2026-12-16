@@ -17,6 +17,8 @@ type catalogProfile struct {
 	ClientHello tls.ClientHelloID
 	HTTP2       *HTTP2Spec
 	HTTP3       *HTTP3Spec
+	// ECH is true when the ClientHello carries an ECH extension slot.
+	ECH bool
 	// DefaultHeaders and HeaderOrder override defaultsFor when set.
 	DefaultHeaders [][2]string
 	HeaderOrder    []string
@@ -79,6 +81,7 @@ var ownCatalog = map[string]*catalogProfile{
 		Family:      "chrome",
 		Version:     "155",
 		ClientHello: tls.HelloChrome_155,
+		ECH:         true,
 		HTTP2: &HTTP2Spec{
 			Settings:          append([]HTTP2Setting(nil), chromeH2Settings...),
 			WindowUpdate:      15663105,
@@ -118,12 +121,13 @@ func buildOwnedProfile(cp *catalogProfile) (*Profile, error) {
 		ALPN:        []string{"h2", "http/1.1"},
 		HTTP2:       cp.HTTP2,
 		HTTP3:       cp.HTTP3,
+		ECH:         cp.ECH,
 	}
 	if cp.DefaultHeaders != nil {
 		p.DefaultHeaders = cp.DefaultHeaders
 		p.HeaderOrder = cp.HeaderOrder
 	} else {
-		p.DefaultHeaders, p.HeaderOrder = defaultsFor(cp.Name, cp.Family, cp.Version)
+		p.DefaultHeaders, p.HeaderOrder = defaultsFor(cp.Family, cp.Version)
 	}
 	p.Platform = platformFor(p.Family)
 	p.ShuffleExtensions = isChromiumFamily(p.Family) && parseMajor(p.Version) >= 106

@@ -41,18 +41,17 @@ def _fake_once_with(payload: dict):
 
 def test_bundled_baselines_are_available() -> None:
     names = available_baselines()
-    assert "chrome_133" in names
     assert "chrome_155" in names
-    assert "chrome_154" in names
+    assert "chrome_155" in names
     assert "firefox_148" in names
     assert "firefox_155" in names
     assert "safari_26_0" in names
     assert "safari_26_0_1" in names
     assert "safari_27_0" in names
     assert "safari_ios_27_0" in names
-    baseline = load_baseline("chrome_133")
+    baseline = load_baseline("chrome_155")
     assert baseline is not None
-    assert baseline["profile"] == "chrome_133"
+    assert baseline["profile"] == "chrome_155"
     assert baseline["tls"]["ja4"].startswith("t13d")
     assert load_baseline("does_not_exist") is None
     assert load_baseline("../escape") is None
@@ -62,7 +61,7 @@ def test_diagnose_ok_against_supplied_baseline(monkeypatch: pytest.MonkeyPatch) 
     payload = _fixture_payload()
     baseline = normalize_peet(payload, profile="fixture", url="fixture")
 
-    session = Session(impersonate="chrome_133")
+    session = Session(impersonate="chrome_155")
     monkeypatch.setattr(
         session, "_request_once", _fake_once_with(payload).__get__(session)
     )
@@ -74,7 +73,7 @@ def test_diagnose_ok_against_supplied_baseline(monkeypatch: pytest.MonkeyPatch) 
     assert isinstance(diagnosis, Diagnosis)
     assert diagnosis.ok is True
     assert diagnosis.baseline_profile == "fixture"
-    assert diagnosis.profile == "chrome_133"
+    assert diagnosis.profile == "chrome_155"
     assert diagnosis.summary["DIFF"] == 0
     assert diagnosis.summary["OK"] >= 5
     assert diagnosis.critical_differences == []
@@ -91,14 +90,14 @@ def test_diagnose_reports_diffs_against_bundled_baseline(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _fixture_payload()
-    session = Session(impersonate="chrome_133")
+    session = Session(impersonate="chrome_155")
     monkeypatch.setattr(
         session, "_request_once", _fake_once_with(payload).__get__(session)
     )
 
     diagnosis = session.diagnose("https://tls.peet.ws/api/all")
 
-    assert diagnosis.baseline_profile == "chrome_133"
+    assert diagnosis.baseline_profile == "chrome_155"
     assert diagnosis.ok is False
     assert diagnosis.summary["DIFF"] > 0
     labels = {row["label"] for row in diagnosis.critical_differences}
@@ -118,7 +117,7 @@ def test_diagnose_without_baseline_returns_fingerprint_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _fixture_payload()
-    session = Session(impersonate="chrome_150")
+    session = Session(impersonate="chrome_999")
     monkeypatch.setattr(
         session, "_request_once", _fake_once_with(payload).__get__(session)
     )
@@ -137,8 +136,8 @@ def test_diagnose_profile_override_uses_alternate_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     payload = _fixture_payload()
-    baseline = normalize_peet(payload, profile="firefox_120", url="fixture")
-    session = Session(impersonate="chrome_133")
+    baseline = normalize_peet(payload, profile="firefox_148", url="fixture")
+    session = Session(impersonate="chrome_155")
     seen = {}
 
     def fake_once(self, method, url, **kwargs):  # noqa: ANN001, ANN202
@@ -156,13 +155,13 @@ def test_diagnose_profile_override_uses_alternate_handle(
 
     monkeypatch.setattr(session, "_request_once", fake_once.__get__(session))
     diagnosis = session.diagnose(
-        "https://example.test/fp", profile="firefox_120", baseline=baseline
+        "https://example.test/fp", profile="firefox_148", baseline=baseline
     )
 
-    assert diagnosis.profile == "firefox_120"
+    assert diagnosis.profile == "firefox_148"
     assert diagnosis.ok is True
     assert seen["url"] == "https://example.test/fp"
-    assert seen["impersonate"] == "firefox_120"
+    assert seen["impersonate"] == "firefox_148"
 
 
 def test_diagnose_rejects_non_json_and_error_status(
@@ -199,7 +198,7 @@ def test_diagnose_payload_direct() -> None:
 def test_async_session_diagnose(monkeypatch: pytest.MonkeyPatch) -> None:
     payload = _fixture_payload()
     baseline = normalize_peet(payload, profile="fixture")
-    session = AsyncSession(impersonate="chrome_133")
+    session = AsyncSession(impersonate="chrome_155")
     monkeypatch.setattr(
         session._session, "_request_once", _fake_once_with(payload).__get__(session._session)
     )
@@ -207,7 +206,7 @@ def test_async_session_diagnose(monkeypatch: pytest.MonkeyPatch) -> None:
         session.diagnose("https://tls.peet.ws/api/all", baseline=baseline)
     )
     assert diagnosis.ok is True
-    assert diagnosis.profile == "chrome_133"
+    assert diagnosis.profile == "chrome_155"
 
 
 def test_grease_ciphers_compare_equal_across_random_values() -> None:

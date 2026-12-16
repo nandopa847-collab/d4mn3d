@@ -43,14 +43,11 @@ FIELDS = [
 
 CASES: list[tuple[type, str]] = [
     (DamnedAdapter, "chrome_155"),
-    (DamnedAdapter, "chrome_152"),
     (DamnedAdapter, "firefox_155"),
     (DamnedAdapter, "safari_27_2"),
-    (CurlCffiAdapter, "chrome_152"),
     (CurlCffiAdapter, "firefox_155"),
     (CurlCffiAdapter, "safari_27_0"),
     (PrimpAdapter, "chrome_155"),
-    (PrimpAdapter, "chrome_152"),
     (PrimpAdapter, "firefox_153"),
     (PrimpAdapter, "safari_26_0"),
 ]

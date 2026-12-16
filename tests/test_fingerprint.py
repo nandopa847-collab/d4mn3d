@@ -15,31 +15,18 @@ BASELINES_DIR = TESTS_DIR / "baselines"
 FIXTURE = TESTS_DIR / "fixtures" / "peet_all_example.json"
 
 PROFILES = [
-    "chrome_120",
-    "chrome_131",
-    "chrome_133",
-    "chrome_152",
-    "chrome_154",
     "chrome_155",
-    "firefox_120",
     "firefox_144",
     "firefox_147",
     "firefox_148",
     "firefox_153",
     "firefox_154",
     "firefox_155",
-    "safari_16_0",
     "safari_26_0",
     "safari_26_0_1",
     "safari_27_0",
     "safari_27_2",
-    "safari_ios_18_5",
-    "safari_ios_26_0",
     "safari_ios_27_0",
-    "safari_ipad_15_6",
-    "opera_91",
-    "brave_146",
-    "zalando_android_mobile",
 ]
 
 STRICT_PATHS = {
@@ -204,7 +191,7 @@ def test_profile_matches_baseline(profile, damned_module):
 
 
 @pytest.mark.network
-@pytest.mark.parametrize("profile", ["chrome_155", "chrome_120"])
+@pytest.mark.parametrize("profile", ["chrome_155"])
 def test_chromium_permutes_extensions_like_real_chrome(profile, damned_module):
     """Real Chrome permutes TLS extensions per connection: JA3 varies, JA4 not."""
     try:

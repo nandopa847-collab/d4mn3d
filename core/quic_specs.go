@@ -8,8 +8,6 @@ import (
 	"github.com/bogdanfinn/quic-go-utls/quicvarint"
 	tls "github.com/bogdanfinn/utls"
 	"github.com/bogdanfinn/utls/dicttls"
-
-	"damned/internal/legacyprofiles/trust_anchors"
 )
 
 // QUIC / HTTP/3 ClientHello and transport parameter profiles.
@@ -244,7 +242,7 @@ func chromeQUICExtensions(tp []byte) []tls.TLSExtension {
 			},
 			CandidatePayloadLens: []uint16{128, 160, 192, 224},
 		},
-		&tls.GenericExtension{Id: 0xca34, Data: trust_anchors.ChromeSorted()},
+		&tls.GenericExtension{Id: 0xca34, Data: chromeTrustAnchors()},
 		&tls.GenericExtension{Id: 57, Data: tp},
 	}
 }
@@ -366,7 +364,7 @@ func newQUICClientHelloFactory(family string) func([]byte) *tls.ClientHelloID {
 					}, nil
 				},
 			}
-		case "safari", "safari_ios", "safari_ipad":
+		case "safari", "safari_ios":
 			return &tls.ClientHelloID{
 				Client:  "Safari",
 				Version: "h3",

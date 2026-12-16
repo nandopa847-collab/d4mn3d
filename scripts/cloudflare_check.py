@@ -45,18 +45,18 @@ DEFAULT_ENDPOINTS = [
 ]
 
 PROFILES = [
-    "chrome_133",
-    "chrome_131",
-    "chrome_120",
-    "chrome_115_pq",
+    "chrome_155",
+    "firefox_144",
+    "firefox_147",
     "firefox_148",
-    "firefox_120",
-    "safari_26_3",
-    "safari_16_0",
-    "ios_16_0",
-    "edge_106",
-    "opera_91",
-    "okhttp_android_11",
+    "firefox_153",
+    "firefox_154",
+    "firefox_155",
+    "safari_26_0",
+    "safari_26_0_1",
+    "safari_27_0",
+    "safari_27_2",
+    "safari_ios_27_0",
 ]
 
 CHALLENGE_MARKERS = [
@@ -94,7 +94,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "ejemplo:\n"
-            "  python scripts/cloudflare_check.py --profiles chrome_133 --timeout 10\n"
+            "  python scripts/cloudflare_check.py --profiles chrome_155 --timeout 10\n"
         ),
     )
     parser.add_argument(

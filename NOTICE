@@ -23,16 +23,5 @@ damned includes local forks and adapted code from the following projects:
    waiting for the handshake goroutine, and UQUICConn.NextEvent reports
    QUICErrorEvent like crypto/tls.QUICConn.
 
-3. core/socks5_udp.go
-   SOCKS5 UDP ASSOCIATE handling adapted from
-   github.com/bogdanfinn/tls-client@v1.18.1/socks5_udp.go,
-   licensed under the BSD-3-Clause License.
-   Copyright (c) 2023, Bogdan Finn.
-
-4. internal/legacyprofiles
-   Compatibility profile table from github.com/bogdanfinn/tls-client v1.18.1,
-   licensed under the BSD-3-Clause License.
-   See internal/legacyprofiles/LICENSE.
-
 Other Go dependencies (fhttp, brotli, klauspost/compress, x/net, qpack, etc.)
 remain under their respective licenses as recorded in go.mod/go.sum.

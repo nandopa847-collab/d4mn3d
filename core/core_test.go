@@ -39,7 +39,7 @@ func newTestSession(t *testing.T, profile string) *Session {
 }
 
 func TestProfileHasFingerprint(t *testing.T) {
-	for _, name := range []string{"chrome_133", "chrome", "firefox", "safari", "ios"} {
+	for _, name := range []string{"chrome_155", "chrome", "firefox", "safari", "ios"} {
 		p, err := ProfileByName(name)
 		if err != nil {
 			t.Fatalf("ProfileByName(%q): %v", name, err)
@@ -61,10 +61,13 @@ func TestProfileHasFingerprint(t *testing.T) {
 	if _, err := ProfileByName("netscape_4"); err == nil {
 		t.Fatal("expected error for unknown profile")
 	}
+	if _, err := ProfileByName("chrome_133"); err == nil {
+		t.Fatal("expected error for removed legacy profile")
+	}
 }
 
 func TestHeaderOrderIsCanonicalThenExtras(t *testing.T) {
-	s := newTestSession(t, "chrome_133")
+	s := newTestSession(t, "chrome_155")
 
 	req, err := fhttp.NewRequest("GET", "https://example.com/", nil)
 	if err != nil {
@@ -122,7 +125,7 @@ func TestGetPostRedirectAndCookie(t *testing.T) {
 	srv := httptest.NewTLSServer(mux)
 	defer srv.Close()
 
-	s := newTestSession(t, "chrome_133")
+	s := newTestSession(t, "chrome_155")
 
 	resp, err := s.Do(Request{Method: "GET", URL: srv.URL + "/hello"})
 	if err != nil {
@@ -206,7 +209,7 @@ func TestGzipIsDecoded(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := newTestSession(t, "chrome_133")
+	s := newTestSession(t, "chrome_155")
 	resp, err := s.Do(Request{Method: "GET", URL: srv.URL + "/"})
 	if err != nil {
 		t.Fatalf("GET: %v", err)
@@ -233,7 +236,7 @@ func TestSizeWithContentLength(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s := newTestSession(t, "chrome_133")
+	s := newTestSession(t, "chrome_155")
 	resp, err := s.Do(Request{Method: "GET", URL: srv.URL + "/"})
 	if err != nil {
 		t.Fatalf("GET: %v", err)
@@ -245,7 +248,7 @@ func TestSizeWithContentLength(t *testing.T) {
 }
 
 func TestInvalidURLIsTyped(t *testing.T) {
-	s := newTestSession(t, "chrome_133")
+	s := newTestSession(t, "chrome_155")
 	_, err := s.Do(Request{Method: "GET", URL: "not a url"})
 	if err == nil {
 		t.Fatal("expected error")
@@ -281,10 +284,10 @@ func TestProfileShuffleAndPlatform(t *testing.T) {
 		name, platform string
 		shuffle        bool
 	}{
-		{"chrome_152", "Linux", true},
+		{"chrome_155", "Linux", true},
 		{"firefox_148", "Linux", false},
-		{"safari_16_0", "macOS", false},
-		{"safari_ios_18_5", "iOS", false},
+		{"safari_27_0", "macOS", false},
+		{"safari_ios_27_0", "iOS", false},
 	}
 	for _, tc := range cases {
 		p, err := ProfileByName(tc.name)
@@ -298,18 +301,10 @@ func TestProfileShuffleAndPlatform(t *testing.T) {
 			t.Errorf("%s ShuffleExtensions = %v, want %v", tc.name, p.ShuffleExtensions, tc.shuffle)
 		}
 	}
-	// Old Chromium builds (before Chrome 106) did not permute extensions.
-	old, err := ProfileByName("chrome_103")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if old.ShuffleExtensions {
-		t.Error("chrome_103 must not shuffle extensions")
-	}
 }
 
 func TestSafariIOSUserAgent(t *testing.T) {
-	p, err := ProfileByName("safari_ios_18_5")
+	p, err := ProfileByName("safari_ios_27_0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +314,7 @@ func TestSafariIOSUserAgent(t *testing.T) {
 			ua = kv[1]
 		}
 	}
-	if !strings.HasSuffix(ua, "Version/18.5 Mobile/15E148 Safari/604.1") {
+	if !strings.HasSuffix(ua, "Version/27.0 Mobile/15E148 Safari/604.1") {
 		t.Errorf("iOS UA = %q", ua)
 	}
 }
@@ -372,7 +367,7 @@ func TestCACertFileVerifiesServer(t *testing.T) {
 
 	verify := true
 	s, err := NewSession(SessionConfig{
-		Profile:     "chrome_133",
+		Profile:     "chrome_155",
 		Verify:      &verify,
 		CACertFile:  caFile,
 		HTTPVersion: "1.1",
@@ -393,7 +388,7 @@ func TestCACertFileVerifiesServer(t *testing.T) {
 
 	// Without the custom CA the same self-signed server must fail.
 	untrusted, err := NewSession(SessionConfig{
-		Profile:     "chrome_133",
+		Profile:     "chrome_155",
 		Verify:      &verify,
 		HTTPVersion: "1.1",
 	})
@@ -407,7 +402,7 @@ func TestCACertFileVerifiesServer(t *testing.T) {
 
 	// A missing/invalid CA bundle fails session creation.
 	if _, err := NewSession(SessionConfig{
-		Profile:    "chrome_133",
+		Profile:    "chrome_155",
 		Verify:     &verify,
 		CACertFile: filepath.Join(t.TempDir(), "missing.pem"),
 	}); err == nil {

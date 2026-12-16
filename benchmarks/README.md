@@ -41,7 +41,7 @@ Las cifras de abajo se tomaron en:
 - Kernel: Linux 7.3.6-arch1-2, glibc 2.44
 - Python 3.12.16, Go 1.27.4
 - `damned` 0.1.0 · `curl_cffi` 0.17.0 · `primp` 2.0.2 · `requests` 2.34.2
-- Perfil: `chrome_152` (el más cercano con equivalente en los tres clientes impersonados)
+- Perfil: `chrome_155` (la corrida de abajo se tomó con `chrome_152`, retirado del catálogo)
 
 > **Aviso de ruido.** Es una CPU de 4 núcleos a 1.1 GHz; con el escritorio ocupado las cifras se mueven ±30% entre corridas. Para comparar versiones, corre los tres clientes en la misma invocación (lo hace `perf.py`) y en una máquina ociosa. Los números absolutos de este documento no son extrapolables a un servidor.
 
@@ -112,12 +112,9 @@ python benchmarks/fingerprint.py --raw          # guarda la captura cruda de pee
 
 Compara la captura de `peet.ws` contra las baselines empaquetadas usando **la misma lógica que el usuario final** (`damned.diagnose.compare_fingerprints`), sin reglas privadas del benchmark. Campos críticos: `tls.peetprint_hash`, `tls.extensions`, `tls.ciphers`, `http2.*`, orden de headers. `tls.ja3_hash` es informativo: Chromium permuta el orden de extensiones a propósito.
 
-Última corrida (2026-12-15, sujeta a cambios de peet.ws): `damned` 7/8 campos críticos en `chrome_155`, `firefox_155` y `safari_27_2`; `curl_cffi` 7/8 en `chrome_152`/`firefox_155` y 2/8 en `safari_27_0` (mapea a Chrome 152); `primp` 6/8 en `chrome_155` (peetprint distinto) y 7/8 en `chrome_152`/`firefox_153`.
+Última corrida (2026-12-15, sujeta a cambios de peet.ws): `damned` 7/8 campos críticos en `chrome_155`, `firefox_155` y `safari_27_2`; `curl_cffi` 7/8 en `firefox_155` y 2/8 en `safari_27_0`; `primp` 6/8 en `chrome_155` (peetprint distinto) y 7/8 en `firefox_153`.
 
-Dos notas que hay que decir en voz alta:
-
-1. **`nowsecure.nl` ya no discrimina.** Hoy devuelve *challenge* a todos los clientes, incluido `curl_cffi` con su Chrome real. Un benchmark que lo use como prueba de "pasamos Cloudflare" está midiendo el endpoint, no el cliente. `fingerprint.py` lo reporta como contexto, no como veredicto.
-2. **La baseline `chrome_152` empaquetada viene de una captura de `curl_cffi`**, no de un Chrome real (se refrescó en `99cc536`). utls produce el mismo hello que `chrome_155`, cuya baseline sí coincide; por eso `chrome_152` aparece como `peetprint` distinto. Es un artefacto de la baseline, no del motor, y está pendiente de regenerar.
+**`nowsecure.nl` ya no discrimina.** Hoy devuelve *challenge* a todos los clientes, incluido `curl_cffi` con su Chrome real. Un benchmark que lo use como prueba de "pasamos Cloudflare" está midiendo el endpoint, no el cliente. `fingerprint.py` lo reporta como contexto, no como veredicto.
 
 ## Limitaciones
 
