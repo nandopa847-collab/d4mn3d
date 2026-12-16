@@ -84,13 +84,17 @@ Las ruedas llevan el tag `py3-none-<plataforma>`: no dependen de la ABI de
 CPython (la librería se carga con `ctypes`), así que una sola rueda sirve para
 Python 3.9+. Los nombres que produce el workflow son:
 
-| plataforma | tag esperado |
+| plataforma | etiqueta de la rueda |
 |---|---|
-| Linux x86_64 | `manylinux_2_28_x86_64` |
-| Linux aarch64 | `manylinux_2_28_aarch64` |
+| Linux x86_64 | `manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64` |
+| Linux aarch64 | `manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64` |
 | macOS Intel | `macosx_11_0_x86_64` |
 | macOS Apple Silicon | `macosx_11_0_arm64` |
 | Windows x64 | `win_amd64` |
+
+`auditwheel` añade varias etiquetas cuando el binario satisface varias
+políticas; pip elige la compatible con la glibc del sistema y el suelo real es
+`manylinux_2_28`.
 
 Si quieres soportar una glibc más antigua, baja la imagen de manylinux
 (`manylinux_2_17_x86_64`, etc.) en `.github/workflows/wheel.yml`. El proyecto
@@ -98,9 +102,12 @@ usa Go, así que el mínimo práctico lo marca la toolchain y no el paquete Pyth
 
 ## Notas por plataforma
 
-- **macOS**: `MACOSX_DEPLOYMENT_TARGET=11.0`. El `.dylib` se carga con
-  `ctypes.CDLL`; no hace falta `install_name_tool` porque no enlaza bibliotecas
-  externas fuera de las del sistema.
+- **macOS**: `MACOSX_DEPLOYMENT_TARGET=11.0`. El Python de `setup-python` es
+  `universal2`, pero el `.dylib` se compila solo para la arquitectura del
+  runner; `python/setup.py` etiqueta la rueda con `platform.machine()`
+  (`macosx_11_0_x86_64` o `macosx_11_0_arm64`), no con `universal2`. El `.dylib`
+  se carga con `ctypes.CDLL`; no hace falta `install_name_tool` porque no enlaza
+  bibliotecas externas fuera de las del sistema.
 - **Windows**: cgo no funciona con MSVC. El workflow instala `mingw-w64` con
   Chocolatey y localiza `gcc.exe` (la ruta del paquete cambia entre versiones).
   El `.dll` enlaza contra `libgcc_s_seh-1.dll` y `libwinpthread-1.dll`, que

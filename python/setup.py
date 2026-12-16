@@ -12,6 +12,8 @@ with a readable message instead of a wheel that breaks at import time.
 
 from __future__ import annotations
 
+import os
+import platform
 import sys
 from pathlib import Path
 
@@ -36,6 +38,22 @@ class BinaryDistribution(Distribution):
         return True
 
 
+def macos_plat_name() -> str:
+    """Etiqueta macOS de la arquitectura que de verdad lleva el ``.dylib``.
+
+    El Python de ``actions/setup-python`` en macOS es *universal2*, así que
+    setuptools etiqueta la rueda como ``macosx_*_universal2`` aunque el motor
+    se haya compilado solo para la arquitectura del runner.  Esa rueda
+    fallaría en la otra arquitectura y, peor, los dos jobs producirían el
+    mismo nombre de archivo.  Se usa la arquitectura de la máquina y el
+    ``MACOSX_DEPLOYMENT_TARGET`` del build (11.0 por defecto).
+    """
+
+    arch = platform.machine()
+    target = os.environ.get("MACOSX_DEPLOYMENT_TARGET", "").strip() or "11.0"
+    return f"macosx-{target}-{arch}"
+
+
 class bdist_wheel(_bdist_wheel):
     """Tag the wheel ``py3-none-<platform>``.
 
@@ -47,6 +65,11 @@ class bdist_wheel(_bdist_wheel):
     def finalize_options(self) -> None:
         super().finalize_options()
         self.root_is_pure = False
+        # Respetar un --plat-name explícito; si no, en macOS no heredar el
+        # universal2 del intérprete.
+        if sys.platform == "darwin" and not self.plat_name_supplied:
+            self.plat_name = macos_plat_name()
+            self.plat_name_supplied = True
 
     def get_tag(self):  # noqa: D102 - wheel hook
         _, _, plat = super().get_tag()

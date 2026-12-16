@@ -66,11 +66,17 @@ pip install damned
 Ruedas publicadas en PyPI, todas `py3-none-<plataforma>` (sirven para Python
 3.9+):
 
-| plataforma | tag |
+| plataforma | etiqueta de la rueda |
 |---|---|
-| Linux x86_64 y aarch64 | `manylinux_2_28_*` |
-| macOS Intel y Apple Silicon | `macosx_11_0_*` |
+| Linux x86_64 | `manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64` |
+| Linux aarch64 | `manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64` |
+| macOS Intel | `macosx_11_0_x86_64` |
+| macOS Apple Silicon | `macosx_11_0_arm64` |
 | Windows x64 | `win_amd64` |
+
+`auditwheel` añade a las ruedas Linux las etiquetas heredadas que el binario
+también satisface; el requisito real es glibc ≥ 2.28 (`manylinux_2_28`). Las
+ruedas macOS llevan la arquitectura de su `.dylib` (no `universal2`).
 
 La rueda ya incluye el motor nativo (`libdamned.so` / `libdamned.dylib` /
 `damned.dll`); no hace falta Go ni compilador. Para desarrollar, o para una
@@ -261,7 +267,7 @@ nota; el resto de capas (JA4, TLS, HTTP/2, cabeceras) sí se exige. También hay
 - [x] Rotación round-robin de proxies (lista por sesión o por petición)
 - [x] `Session.diagnose()` con baselines empaquetados y reglas por navegador
 - [x] Persistencia de cookies (`cookies.txt`, estilo curl) y `verify=<ruta CA>`
-- [x] Pruebas: `go test ./...`, 145 tests Python con `.so` falso, 44 tests
+- [x] Pruebas: `go test ./...`, 147 tests Python con `.so` falso, 44 tests
   locales de integración sin red y tests de red (fingerprints + HTTP/3)
 - [x] HTTP/3 (QUIC) con fingerprint de transporte por perfil — fase F2
 - [x] HTTP/3 sobre proxies `http://`/`https://` con MASQUE CONNECT-UDP (con
