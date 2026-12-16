@@ -37,6 +37,7 @@ typedef struct {
     char *error;
     int is_echo;
     int read_error;
+    int prefetch;
 } MockResponse;
 
 static char *g_last_error = NULL;
@@ -229,6 +230,10 @@ void *damned_request(void *handle, const char *request_json) {
     response->url = json_get_string(request_json, "url");
     response->error = mock_strdup("");
     response->is_echo = request_json && strstr(request_json, "/echo") != NULL;
+    response->prefetch =
+        !(request_json &&
+          (strstr(request_json, "\"stream\": true") ||
+           strstr(request_json, "\"stream\":true")));
     response->read_error =
         request_json && strstr(request_json, "mock-body-error") != NULL;
     if (response->read_error) {
@@ -301,6 +306,120 @@ char *damned_response_conn(void *handle) {
         "\"alpn\":\"h2\","
         "\"server_name\":\"example.test\","
         "\"ja3\":\"771,4865-4866-4867,0-23-65281-10-11-35-16-5-51,29-23-24,0\"}");
+}
+
+/* ---- binary metadata helpers (mirror bridge/response.go) ---------------- */
+
+static unsigned char *meta_u32(unsigned char *dst, unsigned int value) {
+    dst[0] = (unsigned char)(value & 0xff);
+    dst[1] = (unsigned char)((value >> 8) & 0xff);
+    dst[2] = (unsigned char)((value >> 16) & 0xff);
+    dst[3] = (unsigned char)((value >> 24) & 0xff);
+    return dst + 4;
+}
+
+static unsigned char *meta_str(unsigned char *dst, const char *text) {
+    size_t len = text ? strlen(text) : 0;
+    dst = meta_u32(dst, (unsigned int)len);
+    if (len > 0 && text) {
+        memcpy(dst, text, len);
+        dst += len;
+    }
+    return dst;
+}
+
+char *damned_response_meta(void *handle, long long *total) {
+    MockResponse *response = (MockResponse *)handle;
+    static const char *header_names[] = {"content-type", "x-multi", "x-multi",
+                                         "set-cookie", "x-mock"};
+    static const char *header_values[] = {"", "a", "b",
+                                          "session=abc123; Path=/", "1"};
+    const char *content_type;
+    const char *values[5];
+    long long body_len = 0;
+    long long remaining;
+    char *body_start = NULL;
+    unsigned char *meta;
+    unsigned char *cursor;
+    unsigned char *out;
+    unsigned long long length;
+    unsigned long long meta_len;
+    unsigned char flags = 0;
+    int index;
+
+    if (total) {
+        *total = 0;
+    }
+    if (!response) {
+        return NULL;
+    }
+    content_type = response->is_echo ? "application/json; charset=utf-8"
+                                     : "text/plain; charset=utf-8";
+    for (index = 0; index < 5; index++) {
+        values[index] = header_values[index];
+    }
+    values[0] = content_type;
+
+    if (response->read_error) {
+        if (response->prefetch) {
+            flags |= 2;
+        }
+    } else if (response->prefetch) {
+        remaining = response->body_len - response->offset;
+        if (remaining <= 65536) {
+            body_len = remaining;
+            body_start = response->body + response->offset;
+            response->offset = response->body_len;
+            flags |= 1;
+        }
+    }
+
+    meta = (unsigned char *)malloc(4096);
+    if (!meta) {
+        return NULL;
+    }
+    cursor = meta;
+    *cursor++ = flags;
+    cursor = meta_u32(cursor, (unsigned int)response->status);
+    cursor = meta_u32(cursor, 5);
+    for (index = 0; index < 5; index++) {
+        cursor = meta_str(cursor, header_names[index]);
+        cursor = meta_str(cursor, values[index]);
+    }
+    cursor = meta_str(cursor, response->url ? response->url : "");
+    cursor = meta_str(cursor, "HTTP/2.0");
+    cursor = meta_str(cursor, "TLS 1.3");
+    cursor = meta_str(cursor, "TLS_AES_128_GCM_SHA256");
+    cursor = meta_str(cursor, "h2");
+    cursor = meta_str(cursor, "example.test");
+    cursor = meta_str(cursor, "771,4865-4866-4867,0-23-65281-10-11-35-16-5-51,29-23-24,0");
+    cursor = meta_str(cursor, "mock");
+    if (flags & 2) {
+        cursor = meta_str(cursor, response->error);
+    }
+    meta_len = (unsigned long long)(cursor - meta);
+
+    length = 8 + meta_len + (unsigned long long)body_len;
+    out = (unsigned char *)malloc((size_t)length);
+    if (!out) {
+        free(meta);
+        return NULL;
+    }
+    {
+        unsigned long long value = meta_len;
+        for (index = 0; index < 8; index++) {
+            out[index] = (unsigned char)(value >> (8 * index));
+        }
+    }
+    memcpy(out + 8, meta, (size_t)meta_len);
+    if (body_len > 0 && body_start) {
+        memcpy(out + 8 + meta_len, body_start, (size_t)body_len);
+    }
+    free(meta);
+    if (total) {
+        *total = (long long)length;
+    }
+    return (char *)out;
 }
 
 long long damned_response_read(void *handle, char *buffer, long long capacity) {

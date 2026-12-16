@@ -73,7 +73,7 @@ func TestHeaderOrderIsCanonicalThenExtras(t *testing.T) {
 	s.applyHeaders(req, [][2]string{
 		{"accept-language", "es-MX,es;q=0.9"},
 		{"x-custom", "1"},
-	})
+	}, nil)
 
 	order := req.Header[fhttp.HeaderOrderKey]
 	if len(order) == 0 {

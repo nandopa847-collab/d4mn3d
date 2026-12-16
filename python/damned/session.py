@@ -24,6 +24,7 @@ from .exceptions import (
     DamnedError,
     DamnedRedirectError,
     DamnedTimeout,
+    error_from_payload,
 )
 from .models import Response
 from .solver import Challenge, Solution, as_solver, detect_challenge, normalize_solution
@@ -1002,6 +1003,7 @@ class Session:
                 impersonate=impersonate,
                 omit_headers=omit_headers,
                 cancel_scope=cancel_scope,
+                stream=stream,
                 **kwargs,
             )
 
@@ -1135,6 +1137,7 @@ class Session:
         impersonate: Optional[str] = None,
         omit_headers: Optional[List[str]] = None,
         cancel_scope: Optional[_CancelScope] = None,
+        stream: bool = False,
         **kwargs: Any,
     ) -> Response:
         if self._closed or self._handle is None:
@@ -1192,7 +1195,9 @@ class Session:
             "http_version": _normalize_http_version(
                 http_version or self.http_version
             ),
-            "stream": True,
+            # The bridge prefetches small bodies when stream is false, which
+            # turns a small response into a single ABI crossing.
+            "stream": bool(stream),
         }
         if omit:
             payload["omit_headers"] = omit
@@ -1245,11 +1250,16 @@ class Session:
                 # read end, which unblocks the producer.
                 run.finish(1.0)
 
-            status = self._lib.response_status(handle)
-            raw_headers = self._lib.response_headers(handle)
-            final_url = self._lib.response_url(handle) or url
-            proto = self._lib.response_proto(handle)
-            conn_info = self._lib.response_conn(handle)
+            meta, prefix = self._lib.response_meta(handle)
+            error = meta.get("error")
+            if error:
+                raise error_from_payload(str(error))
+            status = int(meta.get("status") or 0)
+            raw_headers = meta.get("headers") or []
+            final_url = meta.get("url") or url
+            proto = meta.get("proto") or ""
+            conn_info = meta.get("conn") or {}
+            body_done = bool(meta.get("eof"))
 
             for name, value in raw_headers:
                 if name.lower() == "set-cookie":
@@ -1261,6 +1271,26 @@ class Session:
                 cancel_ref = cancel_id
                 on_close = lambda: scope_ref.unregister(cancel_ref)
 
+            if body_done:
+                # The whole body came with the metadata: the native handle can
+                # go now, and no cancellation registration is left to release.
+                self._lib.response_close(handle)
+                handle = None
+                response = Response(
+                    status,
+                    raw_headers,
+                    prefix,
+                    final_url,
+                    proto,
+                    conn_info,
+                    _lib=self._lib,
+                    _handle=None,
+                    _on_close=None,
+                )
+                if on_close is not None:
+                    on_close()
+                return response
+
             response = Response(
                 status,
                 raw_headers,
@@ -1271,6 +1301,7 @@ class Session:
                 _lib=self._lib,
                 _handle=handle,
                 _on_close=on_close,
+                _prefix=prefix,
             )
             handle = None  # ownership moved to Response
             return response

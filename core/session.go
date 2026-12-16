@@ -101,6 +101,7 @@ type Session struct {
 	headerOrder []string
 	defaults    [][2]string
 	hasDefaults bool
+	plan        *headerPlan
 	mode        string
 
 	connStates sync.Map // host -> utls.ConnectionState (fhttp drops it with DialTLSContext)
@@ -272,6 +273,7 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 	if len(cfg.HeaderOrder) > 0 {
 		s.headerOrder = lowerAll(cfg.HeaderOrder)
 	}
+	s.plan = buildHeaderPlan(s.profile, s.headerOrder, s.defaults)
 	if cfg.Proxy != "" {
 		u, perr := parseProxy(cfg.Proxy)
 		if perr != nil {

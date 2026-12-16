@@ -211,10 +211,11 @@ def test_request_options_reach_the_bridge() -> None:
         assert sent["http_version"] == "1.1"
         assert sent["proxy"] == "http://127.0.0.1:9999"
         # The Python layer follows redirects itself (for `.history`), so the
-        # bridge is always told not to follow and the body is read lazily.
+        # bridge is always told not to follow.  stream=False lets the bridge
+        # prefetch a small body along with the metadata.
         assert sent["allow_redirects"] is False
         assert sent["max_redirects"] == 0
-        assert sent["stream"] is True
+        assert sent["stream"] is False
 
 
 class _LazySource:

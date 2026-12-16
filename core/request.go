@@ -225,19 +225,78 @@ func (s *Session) requestMode(v string) string {
 	return s.mode
 }
 
-// applyHeaders puts the profile's canonical order first, with user values
-// replacing defaults in place. Unknown user headers go last, in their order.
-func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string, omit ...[]string) {
-	userVals := make(map[string][]string, len(headers))
-	userOrder := make([]string, 0, len(headers))
-	omitted := make(map[string]bool)
-	for _, list := range omit {
-		for _, name := range list {
-			if n := strings.ToLower(strings.TrimSpace(name)); n != "" {
-				omitted[n] = true
-			}
+// headerPlan is the per-session, read-only view of the profile's headers. It is
+// built once in NewSession so a request does not re-lower names, re-canonicalize
+// them or rebuild the defaults map on every call.
+//
+// applyHeaders shares the value slices with the plan; every slice has cap 1, so
+// a Header.Add on the request appends into a fresh array and cannot corrupt it.
+type headerPlan struct {
+	order    []string            // canonical order, lower-case
+	extra    []string            // default headers that headerOrder does not list
+	defaults map[string][]string // lower-case name -> value
+	canon    map[string]string   // lower-case name -> canonical form
+	pseudo   []string            // HTTP/2 pseudo-header order, if any
+}
+
+func buildHeaderPlan(profile *Profile, order []string, defaults [][2]string) *headerPlan {
+	if len(order) == 0 && len(defaults) == 0 {
+		return nil
+	}
+	p := &headerPlan{
+		defaults: make(map[string][]string, len(defaults)),
+		canon:    make(map[string]string, len(defaults)+len(order)+8),
+	}
+	listed := make(map[string]bool, len(order))
+	p.order = make([]string, 0, len(order))
+	for _, name := range order {
+		lower := strings.ToLower(strings.TrimSpace(name))
+		if lower == "" {
+			continue
+		}
+		p.order = append(p.order, lower)
+		listed[lower] = true
+		p.canon[lower] = canonHeader(lower)
+	}
+	for _, kv := range defaults {
+		if len(kv) < 2 {
+			continue
+		}
+		lower := strings.ToLower(strings.TrimSpace(kv[0]))
+		if lower == "" {
+			continue
+		}
+		p.defaults[lower] = []string{kv[1]}
+		if _, ok := p.canon[lower]; !ok {
+			p.canon[lower] = canonHeader(lower)
+		}
+		if !listed[lower] {
+			p.extra = append(p.extra, lower)
 		}
 	}
+	if profile != nil && profile.HTTP2 != nil && len(profile.HTTP2.PseudoOrder) > 0 {
+		p.pseudo = append([]string(nil), profile.HTTP2.PseudoOrder...)
+	}
+	return p
+}
+
+func (p *headerPlan) canonical(name string) string {
+	// A session with default_headers=False has no plan; user headers still go
+	// through the canonical form.
+	if p != nil {
+		if c, ok := p.canon[name]; ok {
+			return c
+		}
+	}
+	return canonHeader(name)
+}
+
+// applyHeaders puts the profile's canonical order first, with user values
+// replacing defaults in place. Unknown user headers go last, in their order.
+func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string, omit []string) {
+	plan := s.plan
+	userVals := make(map[string][]string, len(headers))
+	userOrder := make([]string, 0, len(headers))
 	for _, kv := range headers {
 		if len(kv) < 2 {
 			continue
@@ -257,57 +316,60 @@ func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string, omit ..
 		delete(userVals, "host")
 	}
 
-	defaults := make(map[string][]string, len(s.defaults))
-	for _, kv := range s.defaults {
-		if len(kv) < 2 {
-			continue
+	// omitted is only allocated for the rare redirect case that drops headers
+	// (credentials on a cross-origin hop).
+	var omitted map[string]bool
+	if len(omit) > 0 {
+		omitted = make(map[string]bool, len(omit))
+		for _, name := range omit {
+			if n := strings.ToLower(strings.TrimSpace(name)); n != "" {
+				omitted[n] = true
+			}
 		}
-		name := strings.ToLower(kv[0])
-		if omitted[name] {
-			continue
-		}
-		defaults[name] = []string{kv[1]}
 	}
+	drop := func(name string) bool { return omitted != nil && omitted[name] }
 
-	hdr := fhttp.Header{}
-	order := make([]string, 0, len(s.headerOrder)+len(userOrder))
-	used := make(map[string]bool, len(userVals))
+	hdr := make(fhttp.Header, len(userVals)+8)
+	order := make([]string, 0, len(userOrder)+8)
 
-	for _, name := range s.headerOrder {
-		name = strings.ToLower(name)
-		if vals, ok := userVals[name]; ok {
-			hdr[canonHeader(name)] = vals
-			used[name] = true
-			order = append(order, name)
-			continue
-		}
-		if vals, ok := defaults[name]; ok && !omitted[name] {
-			hdr[canonHeader(name)] = vals
-			order = append(order, name)
+	if plan != nil {
+		for _, name := range plan.order {
+			if vals, ok := userVals[name]; ok {
+				hdr[plan.canonical(name)] = vals
+				delete(userVals, name)
+				order = append(order, name)
+				continue
+			}
+			if vals, ok := plan.defaults[name]; ok && !drop(name) {
+				hdr[plan.canonical(name)] = vals
+				order = append(order, name)
+			}
 		}
 	}
 
 	for _, name := range userOrder {
-		if used[name] {
+		vals, ok := userVals[name]
+		if !ok {
 			continue
 		}
-		hdr[canonHeader(name)] = userVals[name]
-		used[name] = true
+		hdr[plan.canonical(name)] = vals
+		delete(userVals, name)
 		order = append(order, name)
 	}
 
-	for _, kv := range s.defaults {
-		name := strings.ToLower(kv[0])
-		if used[name] || omitted[name] || hdr[canonHeader(name)] != nil {
-			continue
+	if plan != nil {
+		for _, name := range plan.extra {
+			if _, ok := hdr[plan.canonical(name)]; ok || drop(name) {
+				continue
+			}
+			hdr[plan.canonical(name)] = plan.defaults[name]
+			order = append(order, name)
 		}
-		hdr[canonHeader(name)] = []string{kv[1]}
-		order = append(order, name)
 	}
 
 	hdr[fhttp.HeaderOrderKey] = order
-	if s.profile.HTTP2 != nil && len(s.profile.HTTP2.PseudoOrder) > 0 {
-		hdr[fhttp.PHeaderOrderKey] = append([]string(nil), s.profile.HTTP2.PseudoOrder...)
+	if plan != nil && len(plan.pseudo) > 0 {
+		hdr[fhttp.PHeaderOrderKey] = plan.pseudo
 	}
 
 	freq.Header = hdr

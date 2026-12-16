@@ -486,6 +486,8 @@ class CookieJar:
     def pairs_for(self, url: str) -> List[Tuple[str, str]]:
         """Matching ``(name, value)`` pairs for ``url``, in wire order."""
 
+        if not self._cookies:  # common case: nothing to send, no URL parsing
+            return []
         try:
             host, path, scheme = _url_parts(url)
         except ValueError:

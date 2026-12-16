@@ -1,0 +1,252 @@
+{
+  "meta": {
+    "profile": "chrome_152",
+    "timestamp": "2026-12-16T00:30:17-0600",
+    "python": "3.12.16",
+    "platform": "Linux-7.3.6-arch1-2-x86_64-with-glibc2.44",
+    "cpu": "Intel(R) Celeron(R) N4120 CPU @ 1.10GHz",
+    "clients": [
+      "damned",
+      "curl_cffi",
+      "primp",
+      "requests"
+    ],
+    "versions": {
+      "damned": "0.1.0",
+      "curl_cffi": "0.17.0",
+      "primp": "2.0.2",
+      "requests": "2.34.2"
+    },
+    "repeat": 3,
+    "origin": {
+      "http": "http://127.0.0.1:43163",
+      "https": "https://127.0.0.1:46825"
+    }
+  },
+  "scenarios": {
+    "http_small_keepalive": {
+      "description": "HTTP/1.1, 15 B, keep-alive",
+      "clients": {
+        "damned": {
+          "rate": 1507.8247888898284,
+          "p50_ms": 0.536807,
+          "p95_ms": 1.439283,
+          "requests": 400,
+          "total_s": 0.265282812,
+          "conns_per_req": 0.0
+        },
+        "curl_cffi": {
+          "rate": 1039.6416531960515,
+          "p50_ms": 0.841437,
+          "p95_ms": 1.629483,
+          "requests": 400,
+          "total_s": 0.384747955,
+          "conns_per_req": 0.0
+        },
+        "primp": {
+          "rate": 3080.4418656662274,
+          "p50_ms": 0.252748,
+          "p95_ms": 0.651684,
+          "requests": 400,
+          "total_s": 0.129851501,
+          "conns_per_req": 0.0
+        },
+        "requests": {
+          "rate": 668.4794000819862,
+          "p50_ms": 1.334761,
+          "p95_ms": 2.289882,
+          "requests": 400,
+          "total_s": 0.5983729640000001,
+          "conns_per_req": 0.0
+        }
+      }
+    },
+    "http_small_fresh": {
+      "description": "HTTP/1.1, 15 B, cliente nuevo por petición",
+      "clients": {
+        "damned": {
+          "rate": 809.2633199927354,
+          "p50_ms": 1.166654,
+          "p95_ms": 1.838068,
+          "requests": 100,
+          "total_s": 0.123569174
+        },
+        "curl_cffi": {
+          "rate": 866.2916744120361,
+          "p50_ms": 1.039395,
+          "p95_ms": 1.778621,
+          "requests": 100,
+          "total_s": 0.115434562
+        },
+        "primp": {
+          "rate": 1359.3015941032738,
+          "p50_ms": 0.577983,
+          "p95_ms": 1.500145,
+          "requests": 100,
+          "total_s": 0.07356719099999999
+        },
+        "requests": {
+          "rate": 561.3375695309201,
+          "p50_ms": 1.704376,
+          "p95_ms": 2.510378,
+          "requests": 100,
+          "total_s": 0.178145924
+        }
+      }
+    },
+    "https_small_keepalive": {
+      "description": "HTTPS, 15 B, keep-alive",
+      "clients": {
+        "damned": {
+          "rate": 985.9156740329632,
+          "p50_ms": 0.87677,
+          "p95_ms": 1.920006,
+          "requests": 250,
+          "total_s": 0.253571382,
+          "conns_per_req": 0.0
+        },
+        "curl_cffi": {
+          "rate": 854.7449507736998,
+          "p50_ms": 0.988941,
+          "p95_ms": 1.998306,
+          "requests": 250,
+          "total_s": 0.29248491,
+          "conns_per_req": 0.0
+        },
+        "primp": {
+          "rate": 2366.6707177758235,
+          "p50_ms": 0.382365,
+          "p95_ms": 0.596135,
+          "requests": 250,
+          "total_s": 0.105633622,
+          "conns_per_req": 0.0
+        },
+        "requests": {
+          "rate": 458.79166735600114,
+          "p50_ms": 1.9401,
+          "p95_ms": 3.996634,
+          "requests": 250,
+          "total_s": 0.544909635,
+          "conns_per_req": 0.0
+        }
+      }
+    },
+    "https_small_fresh": {
+      "description": "HTTPS, 15 B, cliente y TLS nuevos por petición",
+      "clients": {
+        "damned": {
+          "rate": 174.84042262175186,
+          "p50_ms": 5.442027,
+          "p95_ms": 7.986844,
+          "requests": 50,
+          "total_s": 0.285975058
+        },
+        "curl_cffi": {
+          "rate": 127.67043493019793,
+          "p50_ms": 7.329747,
+          "p95_ms": 13.075413,
+          "requests": 50,
+          "total_s": 0.391633349
+        },
+        "primp": {
+          "rate": 193.48286630858274,
+          "p50_ms": 4.183691,
+          "p95_ms": 10.535468,
+          "requests": 50,
+          "total_s": 0.258420815
+        },
+        "requests": {
+          "rate": 44.67339835096155,
+          "p50_ms": 20.255397,
+          "p95_ms": 35.435451,
+          "requests": 50,
+          "total_s": 1.119234306
+        }
+      }
+    },
+    "http_bytes_1m": {
+      "description": "HTTP/1.1, 1 MiB, keep-alive",
+      "clients": {
+        "damned": {
+          "rate": 557.6636921272595,
+          "p50_ms": 1.752992,
+          "p95_ms": 2.774725,
+          "requests": 24,
+          "total_s": 0.043036690999999995,
+          "mb_per_s": 557.6636921272595,
+          "conns_per_req": 0.0
+        },
+        "curl_cffi": {
+          "rate": 200.6669030745748,
+          "p50_ms": 4.646995,
+          "p95_ms": 6.977274,
+          "requests": 24,
+          "total_s": 0.11960118800000001,
+          "mb_per_s": 200.6669030745748,
+          "conns_per_req": 0.0
+        },
+        "primp": {
+          "rate": 338.0845767591027,
+          "p50_ms": 2.793442,
+          "p95_ms": 4.427321,
+          "requests": 24,
+          "total_s": 0.070988154,
+          "mb_per_s": 338.0845767591027,
+          "conns_per_req": 0.0
+        },
+        "requests": {
+          "rate": 164.36800972817545,
+          "p50_ms": 6.203754,
+          "p95_ms": 7.428759,
+          "requests": 24,
+          "total_s": 0.146013814,
+          "mb_per_s": 164.36800972817545,
+          "conns_per_req": 0.0
+        }
+      }
+    },
+    "http_concurrent8": {
+      "description": "HTTP/1.1, 15 B, 8 hebras",
+      "clients": {
+        "damned": {
+          "rate": 2211.2642561297093,
+          "p50_ms": 2.925451,
+          "p95_ms": 7.879297,
+          "requests": 640,
+          "total_s": 0.28942719000042416,
+          "conns_per_req": 0.0
+        },
+        "curl_cffi": {
+          "rate": 800.0329813663109,
+          "p50_ms": 8.678514,
+          "p95_ms": 20.052427,
+          "requests": 640,
+          "total_s": 0.7999670199933462,
+          "conns_per_req": 0.0
+        },
+        "primp": {
+          "rate": 7569.975343701276,
+          "p50_ms": 0.817918,
+          "p95_ms": 2.158564,
+          "requests": 640,
+          "total_s": 0.08454452900332399,
+          "conns_per_req": 0.0078125
+        },
+        "requests": {
+          "rate": 446.7033987069432,
+          "p50_ms": 13.439412,
+          "p95_ms": 45.548621,
+          "requests": 640,
+          "total_s": 1.4327180000254884,
+          "conns_per_req": 0.0
+        }
+      }
+    }
+  },
+  "cold_start": {
+    "damned": 5.9,
+    "curl_cffi": 8.9,
+    "primp": 3.2,
+    "requests": 19.2
+  }
+}

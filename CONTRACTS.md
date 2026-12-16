@@ -181,6 +181,8 @@ char*  damned_response_headers(void* r);   // JSON: [["name","value"], ...] en o
 char*  damned_response_url(void* r);
 char*  damned_response_proto(void* r);     // "HTTP/2.0"
 char*  damned_response_conn(void* r);      // JSON ConnInfo
+// Una sola travesía: [u64 len_meta][meta binaria][cuerpo, si entero y <= 64 KiB]
+char*  damned_response_meta(void* r, long long* total);
 long long damned_response_read(void* r, char* buf, long long cap); // >0 bytes, 0 EOF, -1 error
 char*  damned_response_error(void* r);     // error de lectura, "" si no
 void   damned_response_close(void* r);
@@ -194,6 +196,35 @@ void   damned_free_string(char* p);
 implementa el puente y así debe esperarlo Python. Una cadena plana NO es válida
 cuando hay error. `damned_last_error` cubre el caso en que `damned_session_new`
 devuelve `NULL` (sin sesión no hay dónde consultar el error) y es global con mutex.
+
+### Metadata binaria: `damned_response_meta`
+
+Es el camino caliente de Python: devuelve estado, headers, URL final, protocolo,
+`ConnInfo` y —si el cuerpo entero cupo— el propio cuerpo, en **una** reserva y
+**una** travesía de la ABI. `damned_response_status/headers/url/proto/conn` siguen
+existiendo para quien prefiera ir campo a campo (y para el modo streaming).
+
+```
+[8 bytes, u64 LE: longitud de la metadata][metadata][cuerpo]
+```
+
+Metadata, little endian:
+
+| campo | tipo |
+|---|---|
+| flags | u8 — bit0: cuerpo completo incluido, bit1: hay error |
+| status | i32 |
+| nº de headers | u32 |
+| headers | u32 largo + nombre, u32 largo + valor (bytes crudos, latin-1) |
+| url final | u32 largo + UTF-8 |
+| proto | u32 largo + UTF-8 |
+| tls_version, cipher_suite, alpn, server_name, ja3, profile | u32 largo + UTF-8 cada uno |
+| error | u32 largo + UTF-8 (solo si flags bit1) |
+
+El cuerpo solo viaja con la metadata cuando la petición vino con `stream: false`
+y `Content-Length` es conocido y <= 64 KiB: así una respuesta de streaming nunca
+se queda bloqueada esperando bytes que no han llegado. Con `total == NULL` la
+función devuelve `NULL`.
 
 Notas de implementación obligatorias:
 - Los handles son `uintptr` de un `sync.Map` (no punteros Go directos): `damned_session_new` devuelve un `id` y se resuelve con `handles.Load(id)`. Si no, el GC mueve objetos y ctypes se rompe.
@@ -224,6 +255,10 @@ Notas de implementación obligatorias:
   "omit_headers": ["sec-fetch-user"]
 }
 ```
+
+`stream: false` (lo habitual desde Python) autoriza al puente a devolver un cuerpo
+pequeño junto con la metadata; `stream: true` obliga a leerlo con
+`damned_response_read` (respuestas grandes o de duración desconocida).
 
 ## 4. JSON de configuración de sesión
 

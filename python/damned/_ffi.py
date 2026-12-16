@@ -13,6 +13,8 @@ from __future__ import annotations
 import ctypes
 import json as _json
 import os
+import struct
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
@@ -24,6 +26,72 @@ _LIB_BASENAME = "libdamned.so"
 _LIB_ENV = "DAMNED_LIB"
 
 _lib_singleton: Optional["_Lib"] = None
+
+_U64 = struct.Struct("<Q")
+_U32 = struct.Struct("<I")
+_I32 = struct.Struct("<i")
+_UTF8 = "utf-8"
+_LATIN1 = "latin-1"
+
+
+def _decode_meta(buf: bytes, start: int, end: int) -> Dict[str, Any]:
+    """Parse the binary response metadata written by damned_response_meta.
+
+    Header names and values travel as raw bytes (HTTP/1 header fields are
+    latin-1); the strings the engine generated itself (URL, protocol, TLS info)
+    are UTF-8.
+    """
+
+    if end > len(buf) or end - start < 5:
+        raise DamnedError("damned_response_meta returned invalid metadata")
+    unpack_u32 = _U32.unpack_from
+    flags = buf[start]
+    status = _I32.unpack_from(buf, start + 1)[0]
+    offset = start + 5
+    count = unpack_u32(buf, offset)[0]
+    offset += 4
+    headers: List[Tuple[str, str]] = []
+    append = headers.append
+    for _ in range(count):
+        size = unpack_u32(buf, offset)[0]
+        offset += 4
+        name = buf[offset : offset + size].decode(_LATIN1)
+        offset += size
+        size = unpack_u32(buf, offset)[0]
+        offset += 4
+        value = buf[offset : offset + size].decode(_LATIN1)
+        offset += size
+        append((name, value))
+
+    def take() -> str:
+        nonlocal offset
+        size = unpack_u32(buf, offset)[0]
+        offset += 4
+        text = buf[offset : offset + size].decode(_UTF8)
+        offset += size
+        return text
+
+    url = take()
+    proto = take()
+    conn = {
+        "tls_version": take(),
+        "cipher_suite": take(),
+        "alpn": take(),
+        "server_name": take(),
+        "ja3": take(),
+        "profile": take(),
+    }
+    meta: Dict[str, Any] = {
+        "status": status,
+        "headers": headers,
+        "url": url,
+        "proto": proto,
+        "conn": conn,
+        "eof": bool(flags & 1),
+    }
+    if flags & 2:
+        meta["error"] = take()
+    return meta
 _lib_path: Optional[str] = None
 
 
@@ -117,6 +185,7 @@ def _configure(lib: ctypes.CDLL) -> None:
         "damned_response_url",
         "damned_response_proto",
         "damned_response_conn",
+        "damned_response_meta",
         "damned_response_read",
         "damned_response_error",
         "damned_response_close",
@@ -153,6 +222,7 @@ def _configure(lib: ctypes.CDLL) -> None:
         "damned_response_url": ([void_p], void_p),
         "damned_response_proto": ([void_p], void_p),
         "damned_response_conn": ([void_p], void_p),
+        "damned_response_meta": ([void_p, ctypes.POINTER(longlong)], void_p),
         "damned_response_read": ([void_p, void_p, longlong], longlong),
         "damned_response_error": ([void_p], void_p),
         "damned_response_close": ([void_p], None),
@@ -206,9 +276,22 @@ def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.
     raise LibError(_load_error_message(tried, errors))
 
 
+# One read buffer per thread: allocating (and zeroing) 64 KiB for every
+# response_read is surprisingly expensive on slow CPUs, and the bytes are
+# copied out anyway.  A thread-local keeps concurrent sessions independent.
+_read_buffers = threading.local()
+
+
+def _read_buffer(size: int) -> ctypes.Array:
+    buffer = getattr(_read_buffers, "buffer", None)
+    if buffer is None or ctypes.sizeof(buffer) < size:
+        buffer = ctypes.create_string_buffer(max(size, 65536))
+        _read_buffers.buffer = buffer
+    return buffer
+
+
 def _cstr(lib: ctypes.CDLL, pointer: Optional[int]) -> str:
     """Copy a ``char*`` returned by the ABI and free it."""
-
     if not pointer:
         return ""
     try:
@@ -362,10 +445,37 @@ class _Lib:
             return {}
         return parsed if isinstance(parsed, dict) else {}
 
+    def response_meta(self, handle: int) -> Tuple[Dict[str, Any], bytes]:
+        """Return metadata and, when it fit, the whole body in one call.
+
+        The native side packs ``[u64 meta_len][meta][body]`` into a single
+        allocation, so a small response needs one ctypes crossing instead of
+        five metadata calls plus a read.  ``meta`` is a compact binary blob (see
+        ``responseMeta`` in ``bridge/response.go``); parsing it costs a fraction
+        of a JSON decode.
+        """
+
+        total = ctypes.c_longlong(0)
+        pointer = self.cdll.damned_response_meta(handle, ctypes.byref(total))
+        if not pointer:
+            message = self.last_error()
+            if _has_error(message):
+                raise error_from_payload(message)
+            raise DamnedError("damned_response_meta returned no data")
+        try:
+            raw = ctypes.string_at(pointer, int(total.value))
+        finally:
+            self.cdll.damned_free_string(pointer)
+        if len(raw) < 8:
+            raise DamnedError("damned_response_meta returned a short buffer")
+        meta_len = _U64.unpack_from(raw, 0)[0]
+        meta = _decode_meta(raw, 8, 8 + meta_len)
+        return meta, raw[8 + meta_len :]
+
     def response_read(self, handle: int, size: int) -> bytes:
         if size <= 0:
             raise ValueError("size must be greater than zero")
-        buffer = ctypes.create_string_buffer(size)
+        buffer = _read_buffer(size)
         read = self.cdll.damned_response_read(
             handle, ctypes.cast(buffer, ctypes.c_void_p), size
         )
@@ -376,7 +486,9 @@ class _Lib:
             raise error_from_payload(message)
         if read == 0:
             return b""
-        return buffer.raw[:read]
+        # Copy only the bytes actually read; buffer.raw would copy the whole
+        # 64 KiB window for a 15-byte body.
+        return ctypes.string_at(buffer, read)
 
     def response_error(self, handle: int) -> str:
         return _cstr(self.cdll, self.cdll.damned_response_error(handle))

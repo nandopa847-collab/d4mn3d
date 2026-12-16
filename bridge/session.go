@@ -288,7 +288,7 @@ func damned_request(s unsafe.Pointer, requestJSON *C.char) (out unsafe.Pointer) 
 		return nil
 	}
 
-	rh := newResponseHandle(resp)
+	rh := newResponseHandle(resp, !req.Stream)
 	// Keep the cancel_id registered and the upload reader open while the
 	// body is still being read. Closing the response releases both.
 	rh.cleanup = runCleanups
