@@ -38,15 +38,7 @@ firefox_144  firefox_147  firefox_148  firefox_153  firefox_154  firefox_155
 safari_26_0  safari_26_0_1  safari_27_0  safari_27_2  safari_ios_27_0
 ```
 
-También se aceptan nombres históricos:
-
-```
-chrome_133  chrome_131  chrome_120  chrome_152  chrome_154
-firefox_120  safari_16_0  safari_ios_18_5  safari_ios_26_0  safari_ipad_15_6
-opera_91  brave_146  zalando_android_mobile  nike_ios_mobile
-```
-
-Alias: `chrome`, `firefox`, `safari`, `ios`, `ipad`, `opera`, `brave`, `android`, `default`, y formas tipo curl_cffi (`chrome155`, `safari27_2`).
+Alias: `chrome`, `firefox`, `safari`, `ios`, `default`, y formas tipo curl_cffi (`chrome155`, `safari27_2`).
 
 ## API
 
@@ -57,6 +49,11 @@ Alias: `chrome`, `firefox`, `safari`, `ios`, `ipad`, `opera`, `brave`, `android`
 - Cookies con reglas de navegador, `save_cookies()` / `load_cookies()` en formato Netscape.
 - `files=` se envía en multipart por streaming (64 KiB); los cuerpos grandes tampoco se cargan enteros en memoria.
 - `retries=`, `retry_delay=`, `cancel_event=`, `max_redirects=`.
+- `mode=` adapta las cabeceras al tipo de petición (`navigate`/`document` por defecto, `fetch`/`xhr`/`api`, `image`, `script`): `Accept`, `Sec-Fetch-Dest`, `Sec-Fetch-Mode`, `Sec-Fetch-Site`, `Priority` y `Cache-Control`/`Upgrade-Insecure-Requests`/`Sec-Fetch-User` según corresponda. Las cabeceras explícitas del usuario siguen ganando.
+- `client_hints=` envía Client Hints de alta entropía en perfiles Chromium: `all`, `none` o una lista de tokens (`arch`, `bitness`, `full-version`, `full-version-list`, `model`, `platform-version`, `wow64`, con o sin prefijo `sec-ch-ua-`). Sin argumento se respeta `Accept-CH` recordado por origen; en otros perfiles da error.
+- La sesión reutiliza TLS con PSK/tickets entre conexiones nuevas: `r.conn_info["resumed"]` indica si el handshake se reanudó. La cache es por `Session`.
+- `ech=True` activa Encrypted Client Hello en perfiles Chrome y Firefox (HTTP/1.1, HTTP/2 y HTTP/3): resuelve el registro HTTPS/SVCB por DoH (`doh=`, por defecto Cloudflare) o usa un `ech_config` explícito (bytes o base64), reintenta con la config que sugiera el servidor y sigue sin ECH si el origen no lo publica o lo rechaza. `r.conn_info["ech"]` confirma que el servidor aceptó ECH.
+- En modo `http_version="auto"`, un `Alt-Svc: h3` del mismo host y puerto hace que las siguientes peticiones al origen usen HTTP/3 con `Alt-Used` (y caigan a TCP si falla). En HTTP/3 los `GET`/`HEAD` sin cuerpo pueden viajar en 0-RTT si el servidor lo acepta.
 
 `from damned import requests` ofrece las funciones de módulo (`get`, `post`, `put`, `patch`, `delete`, `head`, `options`), creando una sesión por llamada como `curl_cffi.requests`.
 
@@ -65,6 +62,26 @@ from damned import requests
 
 r = requests.get("https://example.com/", impersonate="firefox_155")
 ```
+
+## WebSockets
+
+`Session.websocket()` abre `ws://` y `wss://` con el perfil de la sesión, sus cabeceras, cookies, proxy y timeout:
+
+```python
+with Session(impersonate="chrome_155") as s:
+    with s.websocket("wss://example.com/socket", subprotocols=["chat"]) as ws:
+        ws.send("hola")
+        reply = ws.recv()          # str o bytes según la trama
+        ws.send_json({"ping": 1})
+        data = ws.recv_json()
+```
+
+- `origin=` se calcula del destino si no se pasa (`""` lo omite); `subprotocols=` negocia el protocolo y se valida que el servidor elija uno ofrecido.
+- `headers=`, `cookies=`, `timeout=`, `proxy=`/`proxies=` (un mapa `https` cubre `wss://`), `impersonate=` y `omit_headers=` funcionan como en `request()`.
+- `compression=True` (por defecto) ofrece `permessage-deflate`; si el servidor lo acepta, las tramas se comprimen y se negocian `no_context_takeover` y `*_max_window_bits` (`compression=False` lo desactiva). `ws.compression` y `ws.extensions` exponen lo negociado.
+- Los `Set-Cookie` del handshake se guardan en `session.cookies`; al cerrar la sesión se cierran los WebSockets abiertos.
+- `AsyncSession.websocket()` devuelve un `AsyncWebSocket` con los mismos métodos en `async`.
+- Errores: `WebSocketClosed` (`.code`, `.reason`) y los mismos `Damned*` de las peticiones; el cierre del servidor se expone al recibir y `close()` envía cierre limpio.
 
 ## HTTP/3
 
@@ -108,10 +125,12 @@ En Chromium algunas filas se marcan `SKIP` porque cambian en cada conexión; el 
 python scripts/build.py
 PYTHONPATH=python python -m pytest python/tests -q
 PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" python -m pytest tests -m "not network" -q
+PYTHONPATH=python python scripts/stress.py
+PYTHONPATH=python python scripts/world_check.py
 ./scripts/check_wheel.sh
 ```
 
-Los tests de `tests/` sin `-m "not network"` consultan servicios públicos. Para actualizar baselines y perfiles, ver `CONTRIBUTING.md`.
+`tests/` incluye servidores locales de eco HTTP, WebSocket (`ws://` y `wss://` con certificado de pruebas) y proxies (HTTP CONNECT y SOCKS5), además de tests de estrés y de mundo real. `scripts/stress.py` mide concurrencia, cuerpos grandes y WebSockets en loopback con salida JSON opcional; `scripts/world_check.py` verifica HTTPS, WebSockets, HTTP/3 y descargas contra servicios públicos. Los tests sin `-m "not network"` también consultan servicios públicos. Para actualizar baselines y perfiles, ver `CONTRIBUTING.md`.
 
 ## Licencia
 

@@ -13,7 +13,7 @@ with Session(impersonate="chrome_155") as s:
     print(r1.conn_info["resumed"], r2.conn_info["resumed"])
 ```
 
-La cache es por `Session`: dos sesiones distintas no comparten tickets. No se hace 0-RTT.
+La cache es por `Session`: dos sesiones distintas no comparten tickets. En HTTP/3, `GET`/`HEAD` sin cuerpo pueden usar 0-RTT si el servidor lo acepta; si lo rechaza, la petición se reintenta sin early data. En TCP la reanudación es 1-RTT.
 
 ## Encrypted Client Hello
 

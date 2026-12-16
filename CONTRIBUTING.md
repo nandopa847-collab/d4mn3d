@@ -22,17 +22,21 @@ lo mismo.
 ## Pruebas
 
 ```bash
-# Motor Go
+# Motor Go y puente C
 CGO_ENABLED=1 go vet ./core/ ./bridge/
-CGO_ENABLED=1 go test ./core/ -count=1
+CGO_ENABLED=1 go test ./core/ ./bridge/ -count=1
 
 # Python con biblioteca nativa simulada (rápido, sin red ni .so)
 PYTHONPATH=python python -m pytest python/tests -q
 
-# Integración local con el .so real (servidor de eco, sin red)
+# Integración local con el .so real (eco, WebSockets y proxies, sin red)
 PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" python -m pytest tests -m "not network" -q
 
-# Huellas reales contra tls.peet.ws (opcional, necesita red)
+# Estrés local y mundo real (opcional)
+PYTHONPATH=python python scripts/stress.py
+PYTHONPATH=python python scripts/world_check.py
+
+# Red real: huellas, Cloudflare trace, WebSockets y HTTP/3
 PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" python -m pytest tests -m network -q
 ```
 
@@ -44,9 +48,6 @@ que no mezcles las dos suites en un mismo proceso de pytest.
 Los perfiles actuales viven en `core/catalog.go` + `core/catalog_specs.go`
 (ClientHello/HTTP2 propios) y `defaultsFor` en `core/profile.go` (cabeceras).
 Cada perfil nuevo debe contrastarse con una captura real y añadir su baseline.
-`internal/legacyprofiles` es una foto fija de `tls-client v1.18.1` solo para
-nombres históricos; no añadas perfiles ahí ni reimportes el módulo
-`tls-client`.
 
 Para un perfil nuevo, añade también su nombre a `PROFILES` en
 `tests/test_fingerprint.py` y regenera los baselines (desde captura real o desde

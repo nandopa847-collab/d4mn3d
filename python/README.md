@@ -52,6 +52,10 @@ with Session(impersonate="firefox_148", timeout=30) as s:
 - Las cookies usan un jar con reglas de navegador: `session.cookies` es dict-like (`set`, `get`, `get_dict`, `update`, `delete`, `clear`, `to_list`), y `save_cookies()` / `load_cookies()` usan formato Netscape.
 - `proxy=` acepta una URL o una lista que rota round-robin; `proxies=` acepta el dict estilo requests. Esquemas: `http`, `https`, `socks5`, `socks5h`.
 - `impersonate=` se puede pasar en cada petición. `retries=` y `retry_delay=` reintentan errores de conexión; `default_headers=False` no envía las cabeceras del perfil.
+- `mode=` elige el juego de cabeceras según el tipo de petición (`navigate`/`document`, `fetch`/`xhr`/`api`, `image`, `script`). `client_hints=` pide Client Hints de alta entropía en perfiles Chromium (`all`, `none` o tokens como `arch,full-version`); sin argumento se aplica lo aceptado por el origen vía `Accept-CH`. Las cabeceras manuales del usuario tienen prioridad.
+- Las conexiones nuevas de una misma sesión reanudan TLS con PSK/tickets; `response.conn_info["resumed"]` dice si se reutilizó la sesión anterior. Cada `Session` tiene su propia cache.
+- `ech=True` usa Encrypted Client Hello en perfiles Chrome y Firefox (HTTP/1.1, HTTP/2 y HTTP/3): resuelve el registro HTTPS/SVCB por DoH (`doh=`, por defecto `https://cloudflare-dns.com/dns-query`) o acepta `ech_config=` (bytes o base64). Si el origen no publica ECH o lo rechaza, la petición continúa sin ECH. `response.conn_info["ech"]` indica si se aceptó.
+- En modo `auto`, un `Alt-Svc: h3` del mismo host y puerto cambia las siguientes peticiones del origen a HTTP/3 con `Alt-Used` (si falla, vuelve a TCP). En HTTP/3, `GET`/`HEAD` sin cuerpo pueden usar 0-RTT cuando el servidor lo acepta.
 
 Perfiles propios:
 
@@ -61,7 +65,7 @@ firefox_144  firefox_147  firefox_148  firefox_153  firefox_154  firefox_155
 safari_26_0  safari_26_0_1  safari_27_0  safari_27_2  safari_ios_27_0
 ```
 
-También se aceptan nombres históricos (`chrome_133`, `chrome_152`, `firefox_120`, `safari_16_0`, ...), alias (`chrome`, `firefox`, `safari`, `ios`, `ipad`, `opera`, `brave`, `android`, `default`) y formas tipo curl_cffi (`chrome155`, `safari27_2`).
+Alias: `chrome`, `firefox`, `safari`, `ios`, `default`, y formas tipo curl_cffi (`chrome155`, `safari27_2`).
 
 ### Estilo curl_cffi
 
@@ -84,6 +88,17 @@ async with AsyncSession(impersonate="safari_27_0") as s:
 ```
 
 `AsyncSession` ejecuta la ABI bloqueante en un executor; al cancelar la tarea se cancela también la petición nativa.
+
+### WebSockets
+
+```python
+with Session(impersonate="chrome_155") as s:
+    with s.websocket("wss://example.com/socket", subprotocols=["chat"]) as ws:
+        ws.send("hola")
+        print(ws.recv(), ws.subprotocol, ws.status_code)
+```
+
+`Session.websocket()` / `AsyncSession.websocket()` usan `ws://` o `wss://` con las cabeceras, cookies, proxy y timeout de la sesión. Aceptan `headers=`, `origin=` (`""` lo omite), `subprotocols=`, `cookies=`, `proxy=`/`proxies=`, `timeout=`, `impersonate=`, `omit_headers=` y `compression=` (por defecto `True`). Con `compression=True` se ofrece `permessage-deflate` y, si el servidor acepta, se comprimen los mensajes con los parámetros negociados (`server_no_context_takeover`, `client_no_context_takeover`, `*_max_window_bits`); `ws.compression` y `ws.extensions` indican el resultado. Un mapa `proxies={"https": ...}` cubre también `wss://`. El handshake guarda sus cookies en el jar y cerrar la sesión cierra los sockets. Métodos: `send`, `send_text`, `send_bytes`, `send_json`, `ping`, `pong`, `recv`, `recv_frame`, `recv_json`, `close`, más iteración y context managers. Los cierres del servidor lanzan `WebSocketClosed` con `.code` y `.reason`.
 
 ### HTTP/3
 
@@ -132,7 +147,7 @@ except DamnedTimeout:
     ...
 ```
 
-Excepciones: `DamnedError` (base), `DamnedTimeout`, `DamnedConnectError`, `DamnedTLSError`, `DamnedProxyError`, `DamnedRedirectError`, `DamnedCancelled`, `HTTPError`.
+Excepciones: `DamnedError` (base), `DamnedTimeout`, `DamnedConnectError`, `DamnedTLSError`, `DamnedProxyError`, `DamnedRedirectError`, `DamnedCancelled`, `WebSocketClosed`, `HTTPError`.
 
 ## Tests
 

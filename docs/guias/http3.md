@@ -54,7 +54,7 @@ with Session(
 
 ## HTTP/3 y TLS
 
-Las conexiones QUIC usan el perfil de fingerprint del navegador (ClientHello de uTLS), reanudación de sesión por PSK/ticket de la cache de la sesión y ECH si está activado. `conn_info` expone `alpn`, `tls_version`, `resumed`, `ech` y `profile`:
+Las conexiones QUIC usan el perfil de fingerprint del navegador (ClientHello de uTLS), reanudación de sesión por PSK/ticket de la cache de la sesión (con 0-RTT para `GET`/`HEAD` sin cuerpo cuando el servidor lo acepta) y ECH si está activado. `conn_info` expone `alpn`, `tls_version`, `resumed`, `ech` y `profile`:
 
 ```python
 r = s.get("https://cloudflare-quic.com/")
