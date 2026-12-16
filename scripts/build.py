@@ -122,6 +122,10 @@ def main() -> int:
             "build",
             "-buildmode=c-shared",
             "-trimpath",
+            # Do not stamp VCS metadata: on a checkout owned by another user
+            # (root inside a container) Go refuses to run git and the build
+            # fails; the version is already embedded through ldflags.
+            "-buildvcs=false",
             f"-ldflags=-X main.Version={version}",
             "-o",
             str(target),

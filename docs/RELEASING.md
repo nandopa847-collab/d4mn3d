@@ -108,7 +108,10 @@ usa Go, así que el mínimo práctico lo marca la toolchain y no el paquete Pyth
   dentro de la rueda, y `_ffi.py` registra ese directorio con
   `os.add_dll_directory()` antes de cargar `damned.dll`.
 - **Linux**: `auditwheel repair` retaguea la rueda a manylinux. Solo depende de
-  libc/libpthread, así que no debería empaquetar nada.
+  libc/libpthread, así que no debería empaquetar nada. El job corre dentro del
+  contenedor manylinux como root, así que marca el checkout como
+  `safe.directory` (git y Go lo necesitan) y descarga Go con el Python de la
+  imagen en vez de `curl`.
 
 ## Si algo sale mal
 
