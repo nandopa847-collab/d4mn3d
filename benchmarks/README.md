@@ -77,7 +77,7 @@ Arranque en frío (crear cliente + primer GET HTTPS): `damned` 5.9 ms · `curl_c
 
 **Ganamos a `primp`** solo en `http_bytes_1m` (x1.65). En peticiones pequeñas `primp` va **2–2.4x por delante**, y en 8 hebras **3.4x**.
 
-**Contra `requests`** ganamos en los seis escenarios (x1.4 a x4.9), incluido `http_small_fresh` (x0.69 para `requests`), donde no paga TLS ni impersonación pero sí el coste de su capa Python.
+**Contra `requests`** ganamos en los seis escenarios (x1.4 a x5.0), incluido `http_small_fresh` (x0.69 para `requests`), donde no paga TLS ni impersonación pero sí el coste de su capa Python.
 
 Por qué `primp` gana en peticiones de 15 B (medido, no supuesto):
 

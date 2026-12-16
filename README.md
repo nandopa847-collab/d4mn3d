@@ -79,7 +79,7 @@ y un compilador C (gcc/clang; en Windows, mingw-w64). El paquete Python no
 tiene dependencias fuera de la stdlib.
 
 ```bash
-git clone <url-del-repo> d4mn3d && cd d4mn3d
+git clone https://github.com/nandopa847-collab/d4mn3d.git && cd d4mn3d
 python scripts/build.py     # compila y copia el motor a python/damned/_lib/
 pip install ./python        # o: pip install -e python
 ```

@@ -56,8 +56,23 @@ jobs:
           GOARCH_TARGET: ${{ matrix.goarch }}
         run: |
           set -euo pipefail
+          PY=/opt/python/cp312-cp312/bin/python
           go_version="$(sed -n 's/^go //p' go.mod)"
-          curl -fsSL "https://go.dev/dl/go${go_version}.linux-${GOARCH_TARGET}.tar.gz" -o /tmp/go.tgz
+          # Use the image's Python, not curl: the manylinux image does not
+          # promise curl. Three attempts for transient download failures.
+          "$PY" - "$go_version" "$GOARCH_TARGET" <<'PY'
+          import sys, time, urllib.request
+          version, arch = sys.argv[1], sys.argv[2]
+          url = f"https://go.dev/dl/go{version}.linux-{arch}.tar.gz"
+          for attempt in range(1, 4):
+              try:
+                  urllib.request.urlretrieve(url, "/tmp/go.tgz")
+                  break
+              except Exception as exc:
+                  if attempt == 3:
+                      raise SystemExit(f"error: could not download {url}: {exc}")
+                  time.sleep(5 * attempt)
+          PY
           tar -C /opt -xzf /tmp/go.tgz
           echo "/opt/go/bin" >> "$GITHUB_PATH"
 
@@ -113,17 +128,18 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     env:
+      CGO_ENABLED: "1"
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos_target }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: macosx_x86_64
-            os: macos-13
+            os: macos-15-intel
             python: "3.12"
             macos_target: "11.0"
           - name: macosx_arm64
-            os: macos-14
+            os: macos-15
             python: "3.12"
             macos_target: "11.0"
           - name: win_amd64

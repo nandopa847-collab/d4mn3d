@@ -22,6 +22,11 @@ classifiers = [
 ]
 dependencies = []
 
+[project.urls]
+Homepage = "https://github.com/nandopa847-collab/d4mn3d"
+Repository = "https://github.com/nandopa847-collab/d4mn3d"
+Issues = "https://github.com/nandopa847-collab/d4mn3d/issues"
+
 [project.optional-dependencies]
 test = ["pytest>=7"]
 
