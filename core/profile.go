@@ -8,8 +8,8 @@ import (
 	"sync"
 
 	"github.com/bogdanfinn/fhttp/http2"
-	"github.com/bogdanfinn/tls-client/profiles"
 	tls "github.com/bogdanfinn/utls"
+	profiles "tlsforge/internal/legacyprofiles"
 )
 
 // HTTP2Setting is one SETTINGS entry, kept in the exact wire order.
@@ -82,21 +82,49 @@ var aliases = map[string]string{
 var (
 	latestOnce sync.Once
 	latest     map[string]string
+	knownOnce  sync.Once
+	known      map[string]bool
 )
 
-// latestByFamily picks the highest version per family from upstream's table.
+// knownProfiles is the set of canonical names: owned catalog plus legacy
+// compatibility table.
+func knownProfiles() map[string]bool {
+	knownOnce.Do(func() {
+		known = make(map[string]bool, len(ownCatalog)+len(profiles.MappedTLSClients))
+		for name := range profiles.MappedTLSClients {
+			known[name] = true
+		}
+		for name := range ownCatalog {
+			known[name] = true
+		}
+	})
+	return known
+}
+
+// latestByFamily picks the highest version per family, preferring an owned
+// profile over a legacy one with the same version.
 func latestByFamily() map[string]string {
 	latestOnce.Do(func() {
 		latest = make(map[string]string)
-		for name := range profiles.MappedTLSClients {
+		consider := func(name string, owned bool) {
 			if strings.HasSuffix(name, "_PSK") {
-				continue // PSK variants are resumption profiles, not aliases
+				return // PSK variants are resumption profiles, not aliases
 			}
 			fam := familyOf(name)
 			cur, ok := latest[fam]
 			if !ok || versionGreater(versionOf(name), versionOf(cur)) {
 				latest[fam] = name
+				return
 			}
+			if owned && versionOf(name) == versionOf(cur) {
+				latest[fam] = name
+			}
+		}
+		for name := range profiles.MappedTLSClients {
+			consider(name, false)
+		}
+		for name := range ownCatalog {
+			consider(name, true)
 		}
 	})
 	return latest
@@ -153,7 +181,7 @@ func ResolveAlias(name string) string {
 	if key == "" {
 		return latestByFamily()["chrome"]
 	}
-	if _, ok := profiles.MappedTLSClients[key]; ok {
+	if knownProfiles()[key] {
 		return key
 	}
 	if fam, ok := aliases[key]; ok {
@@ -163,11 +191,11 @@ func ResolveAlias(name string) string {
 	}
 	// Accept "chrome133" / "chrome-133" / "safari15_5" style.
 	normalized := strings.NewReplacer("-", "_", " ", "_").Replace(key)
-	if _, ok := profiles.MappedTLSClients[normalized]; ok {
+	if knownProfiles()[normalized] {
 		return normalized
 	}
 	if separated := insertVersionSeparator(normalized); separated != normalized {
-		if _, ok := profiles.MappedTLSClients[separated]; ok {
+		if knownProfiles()[separated] {
 			return separated
 		}
 	}
@@ -188,8 +216,8 @@ func insertVersionSeparator(name string) string {
 
 // ProfileNames lists every canonical profile name, sorted.
 func ProfileNames() []string {
-	names := make([]string, 0, len(profiles.MappedTLSClients))
-	for name := range profiles.MappedTLSClients {
+	names := make([]string, 0, len(knownProfiles()))
+	for name := range knownProfiles() {
 		names = append(names, name)
 	}
 	sort.Strings(names)
@@ -199,6 +227,10 @@ func ProfileNames() []string {
 // ProfileByName builds the profile, including its header defaults.
 func ProfileByName(name string) (*Profile, error) {
 	key := ResolveAlias(name)
+	// Owned catalog first: these profiles are verified against real captures.
+	if owned, ok := catalogProfileByName(key); ok {
+		return buildOwnedProfile(owned)
+	}
 	cp, ok := profiles.MappedTLSClients[key]
 	if !ok {
 		return nil, &Error{Kind: "unknown", Msg: fmt.Sprintf("unknown profile %q (try %q)", name, latestByFamily()["chrome"])}
@@ -311,10 +343,14 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 	switch family {
 	case "firefox":
 		ua := fmt.Sprintf("Mozilla/5.0 (X11; Linux x86_64; rv:%s.0) Gecko/20100101 Firefox/%s.0", version, version)
+		lang := "en-US,en;q=0.5"
+		if major >= 147 {
+			lang = "en-US,en;q=0.9"
+		}
 		return [][2]string{
 			{"user-agent", ua},
 			{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
-			{"accept-language", "en-US,en;q=0.5"},
+			{"accept-language", lang},
 			{"accept-encoding", "gzip, deflate, br, zstd"},
 			{"upgrade-insecure-requests", "1"},
 			{"sec-fetch-dest", "document"},
@@ -333,7 +369,12 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 		device := "Macintosh; Intel Mac OS X 10_15_7"
 		suffix, engine := "", "605.1.15"
 		if family == "safari_ios" {
-			device = fmt.Sprintf("iPhone; CPU iPhone OS %s like Mac OS X", strings.ReplaceAll(version, ".", "_"))
+			iosVersion := strings.ReplaceAll(version, ".", "_")
+			if major >= 27 {
+				// Safari 27 on iOS reports the 18_7 OS token.
+				iosVersion = "18_7"
+			}
+			device = fmt.Sprintf("iPhone; CPU iPhone OS %s like Mac OS X", iosVersion)
 			suffix, engine = " Mobile/15E148", "604.1"
 		} else if family == "safari_ipad" {
 			device = fmt.Sprintf("iPad; CPU OS %s like Mac OS X", strings.ReplaceAll(version, ".", "_"))
@@ -345,7 +386,7 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 			enc += ", zstd"
 		}
 		if major >= 18 {
-			return [][2]string{
+			pairs := [][2]string{
 				{"sec-fetch-dest", "document"},
 				{"user-agent", ua},
 				{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
@@ -354,10 +395,16 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 				{"accept-language", "en-US,en;q=0.9"},
 				{"priority", "u=0, i"},
 				{"accept-encoding", enc},
-			}, []string{
+			}
+			order := []string{
 				"sec-fetch-dest", "user-agent", "accept", "sec-fetch-site",
 				"sec-fetch-mode", "accept-language", "priority", "accept-encoding",
 			}
+			if family == "safari_ios" && major >= 27 {
+				pairs = append(pairs, [2]string{"upgrade-insecure-requests", "1"})
+				order = append(order, "upgrade-insecure-requests")
+			}
+			return pairs, order
 		}
 		return [][2]string{
 			{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
@@ -419,6 +466,10 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 	if major >= 124 {
 		pairs = append(pairs, [2]string{"priority", "u=0, i"})
 		order = append(order, "priority")
+	}
+	if major >= 152 {
+		pairs = append(pairs, [2]string{"cache-control", "max-age=0"})
+		order = append(order, "cache-control")
 	}
 	return pairs, order
 }
