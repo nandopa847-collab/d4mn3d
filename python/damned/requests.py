@@ -1,15 +1,10 @@
-"""curl_cffi-style module API.
-
-``from damned import requests`` gives the same shape people already use with
-``curl_cffi`` and ``requests``: one-shot helpers plus the ``Session`` class.
+"""Module-level request helpers and Session re-exports.
 
     from damned import requests
 
-    r = requests.get("https://tls.peet.ws/api/all", impersonate="chrome")
-    print(r.json()["tls"]["ja3_hash"])
+    r = requests.get("https://example.com", impersonate="chrome")
 
-Each one-shot call opens and closes its own session, exactly like
-``requests.api``; pass a ``Session`` when you want to reuse connections.
+Each helper creates and closes its own session.
 """
 
 from __future__ import annotations
@@ -53,7 +48,7 @@ def request(
     default_headers: bool = True,
     **kwargs: Any,
 ) -> Response:
-    """One request in its own session; ``impersonate`` picks the browser."""
+    """Make one request in a fresh session."""
 
     with Session(
         impersonate=impersonate or DEFAULT_IMPERSONATE,

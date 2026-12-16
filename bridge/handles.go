@@ -6,20 +6,13 @@ import (
 	"unsafe"
 )
 
-// handleSeq is the only mutable global state in the bridge (CONTRACTS.md §2).
-// Every handle gets a fresh, never-reused numeric id.
+// handleSeq is the global handle counter.
 var handleSeq uintptr
 
-// handles maps handle ids (uintptr) to Go values. The map keeps the value
-// alive for as long as the id is registered; the C side only ever sees the
-// integer, never a Go pointer, so the GC is free to move things around.
+// handles maps numeric handle ids to Go values.
 var handles sync.Map
 
-// ptrFromID turns a handle id into the void* that crosses the C ABI.
-//
-// This is exactly unsafe.Pointer(uintptr(id)), written through a pointer so
-// that `go vet`'s unsafeptr check does not reject the package. The value is
-// never dereferenced on the Go side: it is an opaque integer for C.
+// ptrFromID converts a handle id to an opaque void* for the C ABI.
 func ptrFromID(id uintptr) unsafe.Pointer {
 	return *(*unsafe.Pointer)(unsafe.Pointer(&id))
 }

@@ -16,8 +16,7 @@ import (
 	xproxy "golang.org/x/net/proxy"
 )
 
-// bufferedConn hands back bytes the CONNECT response reader already pulled
-// from the socket, so the TLS handshake sees them.
+// bufferedConn replays bytes already read from the socket.
 type bufferedConn struct {
 	net.Conn
 	r *bufio.Reader
@@ -113,8 +112,7 @@ func dialHTTPProxy(ctx context.Context, proxy *url.URL, target string, timeout t
 	return &bufferedConn{Conn: conn, r: br}, nil
 }
 
-// dialTLS does TCP (or proxy tunnel) then a uTLS handshake with the profile's
-// ClientHello. This is the function that decides JA3/JA4.
+// dialTLS dials TCP (or a proxy tunnel) and performs the uTLS handshake.
 func (s *Session) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
 	connectTimeout := connectTimeoutFrom(ctx, s.connectTimeout)
 	dialCtx := ctx
@@ -140,8 +138,7 @@ func (s *Session) dialTLS(ctx context.Context, network, addr string) (net.Conn, 
 		RootCAs:            s.rootCAs,
 	}
 
-	// withDisableHttp3=true: we speak HTTP/2 over TCP, so the ClientHello must
-	// not advertise h3 in ALPN (Chrome only offers h3 on QUIC).
+	// With disableHttp3, omit h3 from ALPN (Chrome offers h3 only on QUIC).
 	conn := utls.UClient(raw, cfg, s.profile.ClientHello, s.profile.ShuffleExtensions, s.mode == "1.1", true)
 	if err := conn.HandshakeContext(dialCtx); err != nil {
 		raw.Close()

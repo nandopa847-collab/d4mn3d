@@ -1,8 +1,4 @@
-"""End-to-end tests of the Python API against the local echo server.
-
-They use the real ``libdamned.so`` (no external network), so they are skipped
-unless ``DAMNED_LIB`` points at a built library.
-"""
+"""End-to-end Python API tests against the local echo server."""
 
 from __future__ import annotations
 
@@ -303,8 +299,7 @@ def test_session_headers_mutation_and_content(base_url) -> None:
     assert _header_values(second, "x-live") == ["2"]
     assert _header_values(second, "referer") == [base_url + "/source"]
     assert base64.b64decode(second["body_b64"]) == b"raw-body"
-    # The content-type header the user supplied overrides any session default
-    # and sits where Chrome puts it, not appended at the end.
+    # User content-type overrides the default and keeps its header position.
     assert _header_values(second, "content-type") == ["text/plain"]
 
 
@@ -401,9 +396,7 @@ def test_upload_source_error_is_reported(base_url) -> None:
 
 
 def test_upload_source_error_before_request_starts_is_not_lost(base_url) -> None:
-    # The producer thread can fail before damned_request looks up the upload
-    # handle; the error must still reach the caller instead of becoming an
-    # "unknown body_upload handle" error.
+    # Producer failures must reach the caller before the handle is looked up.
     for _ in range(8):
         source = _LazyUpload(b"y" * 100, fail_after=0)
         with Session(impersonate="chrome_155", timeout=10) as session:
@@ -415,9 +408,7 @@ def test_upload_source_error_before_request_starts_is_not_lost(base_url) -> None
         assert "source exploded" in str(caught.value)
 
 
-# ---------------------------------------------------------------------------
 # timeouts and cancellation (local servers, no external network)
-# ---------------------------------------------------------------------------
 @pytest.fixture()
 def slow_server():
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -522,7 +513,7 @@ def test_body_read_timeout_is_idle_based_not_total(slow_server) -> None:
     base, _state = slow_server
     with Session(impersonate="chrome_155", timeout=10.0) as session:
         response = session.get(base + "/trickle", timeout=(1.0, 0.4))
-    # The transfer takes longer than 0.4s in total but no single read stalls.
+    # Total transfer time exceeds the timeout, but no single read stalls.
     assert response.status_code == 200
     assert response.content == b"abcdef"
 
@@ -651,7 +642,7 @@ def test_async_session_task_cancel_aborts_request(slow_server) -> None:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-            # The underlying session remains usable after the cancelled call.
+            # Session stays usable after cancellation.
             response = await session.get(base + "/ok")
             assert response.status_code == 200
             assert response.content == b"ok"

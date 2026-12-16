@@ -12,12 +12,7 @@ import (
 	"unsafe"
 )
 
-// uploadHandle is the streaming request-body pipe shared by the Python producer
-// thread (damned_upload_write / damned_upload_close) and the Go request reader.
-//
-// damned_upload_write blocks when the transport's buffers are full, giving natural
-// backpressure. Closing the read side (request cancelled, early response or
-// session closed) makes the next write fail, which stops the producer thread.
+// uploadHandle is the streaming request-body pipe shared by Python and Go.
 type uploadHandle struct {
 	id unsafe.Pointer
 	pr *io.PipeReader
@@ -33,10 +28,7 @@ func newUploadHandle() *uploadHandle {
 	return &uploadHandle{pr: pr, pw: pw}
 }
 
-// closeReader closes the read side and releases the ABI handle. The handle id
-// must stay valid until the request has looked it up: the producer thread can
-// finish (or fail) before the request even starts, so the writer-side calls
-// only close their end of the pipe and never release the id.
+// closeReader closes the read side; writer-side calls never release the id.
 func (h *uploadHandle) closeReader() {
 	h.readerOnce.Do(func() { _ = h.pr.Close() })
 	h.releaseOnce.Do(func() {
@@ -66,7 +58,7 @@ func (r *uploadReader) Close() error {
 	return nil
 }
 
-// damned_upload_new creates a streaming upload handle (NULL on failure).
+// damned_upload_new creates a streaming upload handle.
 //
 //export damned_upload_new
 func damned_upload_new() (out unsafe.Pointer) {
@@ -81,9 +73,7 @@ func damned_upload_new() (out unsafe.Pointer) {
 	return h.id
 }
 
-// damned_upload_write writes n bytes into the upload pipe, blocking until the
-// request transport consumes them. Returns the number of bytes written or -1
-// if the handle is gone/closed or the write was aborted.
+// damned_upload_write writes n bytes, blocking on backpressure.
 //
 //export damned_upload_write
 func damned_upload_write(u unsafe.Pointer, buf *C.char, n C.longlong) (written C.longlong) {
@@ -116,9 +106,7 @@ func damned_upload_write(u unsafe.Pointer, buf *C.char, n C.longlong) (written C
 	return C.longlong(w)
 }
 
-// damned_upload_fail aborts the upload with an error, so the transport sees a
-// failed request body read instead of a clean (truncated) EOF. The handle stays
-// registered until the request closes its read side (or damned_upload_release).
+// damned_upload_fail aborts the upload with an error.
 //
 //export damned_upload_fail
 func damned_upload_fail(u unsafe.Pointer, message *C.char) {
@@ -138,9 +126,7 @@ func damned_upload_fail(u unsafe.Pointer, message *C.char) {
 	h.failWriter(errors.New(msg))
 }
 
-// damned_upload_close closes the write end (EOF to the transport). The handle stays
-// registered until the request closes its read side (or damned_upload_release), so
-// the producer cannot invalidate the id before damned_request looks it up.
+// damned_upload_close closes the write end (EOF to the transport).
 //
 //export damned_upload_close
 func damned_upload_close(u unsafe.Pointer) {
@@ -156,9 +142,7 @@ func damned_upload_close(u unsafe.Pointer) {
 	h.closeWriter()
 }
 
-// damned_upload_release releases an upload handle that may never have reached
-// damned_request (for example a request rejected before the bridge looked it up).
-// Safe to call after a normal request too: it is a no-op once released.
+// damned_upload_release releases an upload handle.
 //
 //export damned_upload_release
 func damned_upload_release(u unsafe.Pointer) {

@@ -1,9 +1,5 @@
-// Command benchserver is the origin used by benchmarks/perf.py.
-//
-// It serves a tiny fixed body and a parameterised byte stream over HTTP/1.1
-// (plain TCP) and over TLS with ALPN h2/http/1.1, so the benchmark can
-// separate client overhead from network cost.  It prints the two listen
-// addresses as JSON on stdout and then serves until killed.
+// Command benchserver is the benchmark origin server.
+// It prints the listen addresses as JSON on stdout.
 package main
 
 import (
@@ -37,8 +33,7 @@ type server struct {
 	reqs  atomic.Int64
 }
 
-// counted wraps a handler so /stats can report how many requests and
-// connections a benchmark actually used (keep-alive reuse included).
+// counted tracks requests and connections for /stats.
 func (s *server) counted(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.reqs.Add(1)

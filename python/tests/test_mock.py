@@ -1,8 +1,4 @@
-"""End-to-end tests for the Python layer against a fake ``libdamned.so``.
-
-``mocklib.c`` implements the ``damned_*`` functions with fixed responses, so these
-tests do not need the real Go engine.
-"""
+"""End-to-end tests for the Python layer against a mock native library."""
 
 from __future__ import annotations
 
@@ -25,12 +21,7 @@ MOCK_LIBRARY = MOCK_DIR / "libdamned_mock.so"
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 def _ensure_mock_library() -> bool:
-    """Build the mock before any test can construct a Session.
-
-    Pytest imports every module before running tests; other modules create a
-    Session just to inspect method signatures, so the mock must already exist
-    by then or they could load the real library and cache it for the process.
-    """
+    """Build the mock library before any test constructs a Session."""
 
     MOCK_DIR.mkdir(parents=True, exist_ok=True)
     stale = (
@@ -84,7 +75,7 @@ def mock_library() -> None:
 
 
 def _sent_request(response) -> dict:
-    """The mock echoes the request JSON as the body of ``/echo`` URLs."""
+    """Return the request JSON from the mock's /echo response."""
 
     return response.json()
 
@@ -93,9 +84,7 @@ def _header_values(pairs, name: str):
     return [value for key, value in pairs if key.lower() == name.lower()]
 
 
-# ---------------------------------------------------------------------------
 # basics
-# ---------------------------------------------------------------------------
 def test_get_basic() -> None:
     with Session(impersonate="chrome_133") as session:
         response = session.get("https://example.test/")
@@ -210,16 +199,14 @@ def test_request_options_reach_the_bridge() -> None:
         assert sent["timeout_ms"] == 1500
         assert sent["http_version"] == "1.1"
         assert sent["proxy"] == "http://127.0.0.1:9999"
-        # The Python layer follows redirects itself (for `.history`), so the
-        # bridge is always told not to follow.  stream=False lets the bridge
-        # prefetch a small body along with the metadata.
+        # Redirects are followed in Python, so the bridge must not follow them.
         assert sent["allow_redirects"] is False
         assert sent["max_redirects"] == 0
         assert sent["stream"] is False
 
 
 class _LazySource:
-    """Non-seekable source that records the largest read it was asked for."""
+    """Non-seekable source that tracks the largest read size."""
 
     def __init__(self, data: bytes) -> None:
         self.data = data
@@ -252,14 +239,14 @@ def test_multipart_large_file_is_streamed_in_chunks(
 
     assert sent["body_b64"] == ""
     assert sent["body_upload"].isdigit()
-    # Unknown length: no content_length field and the transport sends chunked.
+    # Unknown length sends chunked encoding without content_length.
     assert "content_length" not in sent
     assert _header_values(sent["headers"], "content-type")[0].startswith(
         "multipart/form-data; boundary="
     )
     assert data in body
     assert body.count(data) == 1
-    # Never read the whole file at once, and each pipe write is bounded too.
+    # Reads and pipe writes stay bounded.
     assert 0 < source.max_read <= 64 * 1024
     assert max(len(chunk) for chunk in chunks) <= 64 * 1024
 
@@ -317,9 +304,7 @@ def test_invalid_cancel_event_is_rejected() -> None:
         session.get("https://example.test/echo", cancel_event=object())
 
 
-# ---------------------------------------------------------------------------
 # cookies
-# ---------------------------------------------------------------------------
 def test_cookies_are_kept_between_requests() -> None:
     with Session() as session:
         session.get("https://example.test/hello")
@@ -329,7 +314,6 @@ def test_cookies_are_kept_between_requests() -> None:
         sent = _sent_request(response)
         assert _header_values(sent["headers"], "cookie") == ["session=abc123"]
 
-        # A user-provided cookie wins over the jar.
         response = session.get(
             "https://example.test/echo", headers={"Cookie": "manual=1"}
         )
@@ -341,14 +325,11 @@ def test_cookies_are_kept_between_requests() -> None:
 def test_cookie_domain_and_path() -> None:
     with Session() as session:
         session.get("https://sub.example.test/hello")
-        # host-only cookie for sub.example.test is not sent to another host
         response = session.get("https://other.test/echo")
         assert _header_values(_sent_request(response)["headers"], "cookie") == []
 
 
-# ---------------------------------------------------------------------------
 # streaming / status / lifecycle
-# ---------------------------------------------------------------------------
 def test_iter_content_streaming() -> None:
     with Session() as session:
         response = session.get("https://example.test/", stream=True)
@@ -409,7 +390,6 @@ def test_error_mapping() -> None:
             session.get("https://example.test/mock-invalid-url")
         assert invalid_url_error.value.kind == "invalid_url"
 
-        # The session remains usable after an error.
         assert session.get("https://example.test/").text == "hola mundo"
 
 
@@ -421,7 +401,6 @@ def test_json_error_with_kind_tls() -> None:
     error = caught.value
     assert error.message == "mock handshake failure"
     assert error.kind == "tls"
-    # The payload has no URL, so the request URL is used as fallback.
     assert error.url == "https://example.test/mock-tls"
 
 
@@ -444,9 +423,7 @@ def test_session_creation_failure_uses_tf_last_error() -> None:
     assert error.kind == "tls"
 
 
-# ---------------------------------------------------------------------------
 # async
-# ---------------------------------------------------------------------------
 def test_async_session() -> None:
     async def run() -> None:
         async with AsyncSession(impersonate="safari_26_3") as session:
@@ -458,7 +435,6 @@ def test_async_session() -> None:
             assert sent["url"] == "https://example.test/echo?q=a+b"
             assert response.status_code == 200
 
-            # Cookies are shared with the underlying Session.
             assert session.cookies["session"] == "abc123"
             response = await session.post(
                 "https://example.test/echo", json={"hello": "world"}
@@ -488,9 +464,7 @@ def test_async_shortcuts_and_close() -> None:
     asyncio.run(run())
 
 
-# ---------------------------------------------------------------------------
-# solver hook (F1.5): challenge -> solver -> one retry
-# ---------------------------------------------------------------------------
+# solver hook: challenge -> solver -> one retry
 def test_solver_retries_once_and_installs_cookies(monkeypatch: pytest.MonkeyPatch) -> None:
     from damned.models import Response
 
@@ -523,9 +497,7 @@ def test_solver_retries_once_and_installs_cookies(monkeypatch: pytest.MonkeyPatc
     assert response.content == b"real page"
     assert seen == ["cloudflare"]
     assert len(calls) == 2
-    # The solution headers ride along on the retry.
     assert ("x-solved", "1") in (calls[1] or [])
-    # And the cookies landed in the jar for this site.
     assert "cf_clearance=abc" in session.cookies.header_for("https://example.test/page")
 
 
@@ -585,9 +557,7 @@ def test_stream_skips_solver(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(calls) == 1
 
 
-# ---------------------------------------------------------------------------
 # redirects in Python (for .history/.elapsed), auth, cookies, files, retries
-# ---------------------------------------------------------------------------
 def test_redirects_are_followed_with_history(monkeypatch: pytest.MonkeyPatch) -> None:
     from damned.models import Response
 
@@ -714,8 +684,7 @@ def test_multipart_files_and_fields(monkeypatch: pytest.MonkeyPatch) -> None:
         content_type = _header_values(sent["headers"], "content-type")[0]
         assert content_type.startswith("multipart/form-data; boundary=")
         boundary = content_type.split("boundary=", 1)[1]
-        # Multipart is streamed through the upload pipe, never base64-encoded
-        # into the request JSON.
+        # Multipart is streamed through the upload pipe.
         assert sent["body_b64"] == ""
         assert sent["body_upload"].isdigit()
         body = b"".join(chunks)
@@ -766,12 +735,7 @@ def _spy_upload_release(
 def test_upload_handle_is_owned_by_response(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After a successful request the native response owns the upload pipe.
-
-    The Python side must not release it in its ``finally``: the transport may
-    still be draining the HTTP/1 write loop when the headers arrive, and a
-    premature release races the producer (seen as a flaky 307 redirect).
-    """
+    """The native response owns the upload pipe after a successful request."""
 
     with Session() as session:
         released = _spy_upload_release(monkeypatch, session)
@@ -785,8 +749,7 @@ def test_upload_handle_is_owned_by_response(
         assert released == []
 
         response.close()
-        # Native response_close owns the handle; the Python layer never frees
-        # it a second time.
+        # The native response_close owns the handle.
         assert released == []
 
 
@@ -960,9 +923,7 @@ def test_cross_host_redirect_does_not_leak_credentials(monkeypatch: pytest.Monke
     assert second_headers.get("x-keep") == "1"
 
 
-# ---------------------------------------------------------------------------
 # per-hop redirect header coherence and per-request impersonation
-# ---------------------------------------------------------------------------
 def _capture_redirect(monkeypatch: pytest.MonkeyPatch, location: str, status: int = 302):
     from damned.models import Response
 
@@ -1093,8 +1054,7 @@ def test_per_request_impersonate_uses_cached_alternate_handle(monkeypatch: pytes
         session.get("https://example.test/echo", impersonate="firefox_120")
         session.get("https://example.test/echo")
 
-        # Alternate profiles are created once and cached; the session default
-        # handle is used for requests without an override.
+        # Alternate profiles are cached; default requests use the session handle.
         assert created == ["firefox_120"]
         assert len(session._alt_handles) == 1
 
@@ -1130,9 +1090,7 @@ def test_session_cookies_init_and_persistence(tmp_path) -> None:
 
 
 
-# ---------------------------------------------------------------------------
 # curl_cffi parity: proxies, content/referer, live session headers
-# ---------------------------------------------------------------------------
 def test_proxies_dict_and_rotation() -> None:
     session = Session(
         impersonate="chrome_133",
@@ -1148,7 +1106,6 @@ def test_proxies_dict_and_rotation() -> None:
             "http://plain:8080",
         ]
 
-        # Per-request proxy wins over the session's proxies.
         fourth = _sent_request(
             session.get(
                 "https://example.com/echo",
@@ -1157,7 +1114,6 @@ def test_proxies_dict_and_rotation() -> None:
         )
         assert fourth["proxy"] == "socks5://user:pass@127.0.0.1:1080"
 
-        # Per-request proxies mapping wins as well.
         fifth = _sent_request(
             session.get("https://example.com/echo", proxies={"https": "http://req:9"})
         )
@@ -1187,8 +1143,7 @@ def test_live_session_headers_update_and_delete() -> None:
         third = _sent_request(session.get("https://example.com/echo"))
         assert "x-init" not in dict(third["headers"])
 
-        # Per-request headers still win over session headers, without
-        # duplicating the header line.
+        # Per-request headers override session headers without duplication.
         fourth = _sent_request(
             session.get("https://example.com/echo", headers={"X-Live": "req"})
         )
@@ -1226,11 +1181,9 @@ def test_session_level_redirect_and_retry_defaults(monkeypatch: pytest.MonkeyPat
         assert session.max_redirects == 1
         assert session.retries == 1
 
-        # Session max_redirects is used when the request does not pass one.
         with pytest.raises(DamnedRedirectError):
             session.get("https://example.com/start")
 
-        # allow_redirects=False still returns the 3xx hop.
         response = session.get("https://example.com/start", allow_redirects=False)
         assert response.status_code == 302
 

@@ -165,8 +165,7 @@ func TestGetPostRedirectAndCookie(t *testing.T) {
 		t.Fatalf("redirect -> %d %q", redir.Status, redir.FinalURL)
 	}
 
-	// Cookies are the Python layer's job; the core only has to pass the
-	// Cookie header through untouched and expose Set-Cookie on responses.
+	// Cookies are handled by the Python layer; the core only passes headers through.
 	set, err := s.Do(Request{Method: "GET", URL: srv.URL + "/set"})
 	if err != nil {
 		t.Fatalf("set cookie: %v", err)

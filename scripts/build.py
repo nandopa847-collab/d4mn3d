@@ -1,23 +1,10 @@
 #!/usr/bin/env python3
-"""Compila el puente c-shared de D4MN3D para la plataforma actual.
+"""Build the c-shared native engine for the current platform.
 
-Genera ``dist/libdamned.<ext>`` (+ ``libdamned.h``) y los copia a
-``python/damned/_lib/``.  El sufijo depende del sistema:
+Outputs dist/libdamned.{so,dylib} or dist/damned.dll and copies it to
+python/damned/_lib/.
 
-    Linux    libdamned.so
-    macOS    libdamned.dylib
-    Windows  libdamned.dll
-
-Funciona con Go y un compilador de C en el PATH, sin bash, así que es el mismo
-comando en Linux, macOS y Windows:
-
-    python scripts/build.py
-
-Variables de entorno:
-
-    DAMNED_VERSION   versión embebida (por defecto ``git describe --tags``)
-    CGO_ENABLED      debe ser 1 (c-shared lo exige)
-    CC               compilador de C (por defecto el que diga ``go env CC``)
+Environment: DAMNED_VERSION (defaults to git describe), CGO_ENABLED=1, CC.
 """
 
 from __future__ import annotations
@@ -43,9 +30,7 @@ def library_suffix() -> str:
 
 SUFFIX = library_suffix()
 SO_NAME = ("damned" if os.name == "nt" else "libdamned") + SUFFIX
-# ``go build -buildmode=c-shared`` writes the header next to the output with
-# the same basename: dist/libdamned.so -> dist/libdamned.h, damned.dll ->
-# damned.h.
+# go build writes the header next to the library with the same basename.
 H_NAME = SO_NAME[: -len(SUFFIX)] + ".h"
 
 
@@ -122,9 +107,7 @@ def main() -> int:
             "build",
             "-buildmode=c-shared",
             "-trimpath",
-            # Do not stamp VCS metadata: on a checkout owned by another user
-            # (root inside a container) Go refuses to run git and the build
-            # fails; the version is already embedded through ldflags.
+            # Skip VCS stamping: fails on checkouts owned by another user.
             "-buildvcs=false",
             f"-ldflags=-X main.Version={version}",
             "-o",

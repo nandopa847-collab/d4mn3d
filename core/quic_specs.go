@@ -14,19 +14,8 @@ import (
 
 // QUIC / HTTP/3 ClientHello and transport parameter profiles.
 //
-// Browsers do not reuse their TCP TLS ClientHello on QUIC.  Real captures
-// (Chromium 158 and Firefox 161) show TLS 1.3-only cipher suites, ALPN "h3",
-// no GREASE ciphers/extensions/groups, no session_ticket / EMS /
-// ec_point_formats, a different signature-algorithm list, and a custom
-// quic_transport_parameters extension.  The builders below reproduce those
-// captures.
-//
-// Chrome 152-155 uses the same Chromium QUIC layout as the 158 capture (the
-// minor version delta is only reflected in the User-Agent).  Firefox 144-155
-// uses the captured Firefox 161 layout.  Safari's QUIC ClientHello has not
-// been captured directly (Safari over QUIC is hard to drive headlessly); its
-// builder below is a conservative Safari-like TLS 1.3 layout and is documented
-// as an assumption in README/SPEC.
+// Chromium and Firefox layouts come from captures; Safari's is a conservative
+// approximation and has not been captured.
 
 const (
 	quicParamInitialMaxIdleTimeout          = 0x01
@@ -62,8 +51,7 @@ func randomUint32() uint32 {
 	return binary.BigEndian.Uint32(b[:])
 }
 
-// greaseVersion returns a QUIC/TLS reserved "GREASE" version of the form
-// 0x?a?a?a?a.
+// greaseVersion returns a reserved GREASE version (0x?a?a?a?a).
 func greaseVersion() uint32 {
 	var b [4]byte
 	randomBytesInto(b[:])
@@ -115,9 +103,7 @@ func encodeQUICParams(entries []quicParamEntry) []byte {
 	return out
 }
 
-// quicSourceCID extracts initial_source_connection_id (0x0f) from the
-// transport parameters marshaled by quic-go and handed to
-// ClientHelloIDFactory.
+// quicSourceCID extracts initial_source_connection_id from transport parameters.
 func quicSourceCID(params []byte) []byte {
 	for len(params) > 0 {
 		id, n, err := quicvarint.Parse(params)
@@ -139,14 +125,12 @@ func quicSourceCID(params []byte) []byte {
 	return nil
 }
 
-// chromeQUICTransportParameters mirrors Chromium's QUIC TP layout: the fixed
-// set of entries plus one random GREASE parameter, in random order.
+// chromeQUICTransportParameters mirrors Chromium's QUIC transport parameters.
 func chromeQUICTransportParameters(scid []byte) []byte {
 	versions := [2][4]byte{}
 	binary.BigEndian.PutUint32(versions[0][:], 1)
 	binary.BigEndian.PutUint32(versions[1][:], greaseVersion())
-	// Chrome sends chosen_version=1 and two available versions (1 and a
-	// random GREASE) in random order.
+	// Chrome sends chosen_version=1 and two available versions (1 and a GREASE).
 	if randomUint32()&1 == 0 {
 		versions[0], versions[1] = versions[1], versions[0]
 	}
@@ -205,8 +189,7 @@ func firefoxQUICTransportParameters(scid []byte) []byte {
 	return encodeQUICParams(entries)
 }
 
-// safariQUICTransportParameters is a conservative Safari-like layout.  It is
-// valid QUIC (streams/flow-control/SCID present) but has not been captured.
+// safariQUICTransportParameters is a conservative Safari-like layout.
 func safariQUICTransportParameters(scid []byte) []byte {
 	entries := []quicParamEntry{
 		quicTPVarint(quicParamInitialMaxIdleTimeout, 30000),
@@ -323,10 +306,6 @@ func firefoxQUICExtensions(tp []byte) []tls.TLSExtension {
 }
 
 // safariQUICExtensions is a conservative Safari-like TLS 1.3 extension set.
-// See the comment at the top of this file: Safari's QUIC ClientHello is not
-// captured, so this reuses Safari's signature algorithms, curves, status/SCT
-// extensions and zlib-only certificate compression without TCP-only
-// extensions and without GREASE.
 func safariQUICExtensions(tp []byte) []tls.TLSExtension {
 	return []tls.TLSExtension{
 		&tls.SNIExtension{},
@@ -367,11 +346,7 @@ func safariQUICExtensions(tp []byte) []tls.TLSExtension {
 	}
 }
 
-// newQUICClientHelloFactory returns the quic.Config.ClientHelloIDFactory for
-// a profile family.  It is invoked by the patched quic-go fork once per QUIC
-// connection with the marshaled client transport parameters, so the
-// ClientHello can embed the real source connection ID in
-// initial_source_connection_id.
+// newQUICClientHelloFactory builds a ClientHelloIDFactory for a profile family.
 func newQUICClientHelloFactory(family string) func([]byte) *tls.ClientHelloID {
 	return func(params []byte) *tls.ClientHelloID {
 		scid := quicSourceCID(params)

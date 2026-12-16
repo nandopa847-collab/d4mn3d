@@ -1,11 +1,4 @@
-"""Exception hierarchy for :mod:`damned`.
-
-The native ABI reports errors as JSON
-``{"kind": "...", "msg": "...", "url": "..."}`` (see ``CONTRACTS.md`` §2).
-:func:`error_from_payload` maps ``kind`` onto the exception hierarchy below;
-plain strings are still accepted and classified by their text so older builds
-keep working.
-"""
+"""Exception types and native error decoding."""
 
 from __future__ import annotations
 
@@ -30,7 +23,7 @@ __all__ = [
 
 
 class DamnedError(Exception):
-    """Base class for every error raised by damned."""
+    """Base exception."""
 
     def __init__(
         self,
@@ -49,31 +42,31 @@ class DamnedError(Exception):
 
 
 class DamnedTimeout(DamnedError):
-    """The request timed out."""
+    """Request timed out."""
 
 
 class DamnedConnectError(DamnedError):
-    """Could not establish a connection (DNS, refused, reset, ...)."""
+    """Connection failed."""
 
 
 class DamnedTLSError(DamnedError):
-    """TLS handshake / certificate failure."""
+    """TLS handshake or certificate error."""
 
 
 class DamnedProxyError(DamnedError):
-    """The proxy could not be reached or rejected the tunnel."""
+    """Proxy connection or tunnel error."""
 
 
 class DamnedRedirectError(DamnedError):
-    """Too many redirects (or a forbidden redirect)."""
+    """Too many redirects or forbidden redirect."""
 
 
 class DamnedCancelled(DamnedError):
-    """The request was cancelled by the caller."""
+    """Request cancelled."""
 
 
 class HTTPError(DamnedError):
-    """Raised by :meth:`damned.Response.raise_for_status`."""
+    """Non-2xx response from raise_for_status()."""
 
     def __init__(
         self,
@@ -139,7 +132,7 @@ def _kind_from_message(message: str) -> str:
 
 
 class ErrorPayload(NamedTuple):
-    """Decoded native error payload."""
+
 
     kind: str
     msg: str
@@ -147,13 +140,7 @@ class ErrorPayload(NamedTuple):
 
 
 def parse_error(text: Optional[str]) -> ErrorPayload:
-    """Parse an error string coming from the native ABI.
-
-    The ABI returns JSON ``{"kind": "...", "msg": "...", "url": "..."}``.
-    To stay tolerant, anything that is not a JSON object is treated as a plain
-    message with an empty kind (legacy bridges, debugging strings, ...).
-    An empty string means "no error".
-    """
+    """Parse a native error string; non-JSON input becomes a plain message."""
 
     if text is None:
         return ErrorPayload("", "", "")
@@ -191,12 +178,7 @@ _KIND_DEFAULTS = {
 def error_from_payload(
     text: Optional[str], url: Optional[str] = None
 ) -> DamnedError:
-    """Build the most specific exception for a native error payload.
-
-    * ``msg`` becomes the user-facing message (``exc.message``).
-    * ``url`` and ``kind`` are attached as attributes; *url* is used as a
-      fallback when the payload does not carry one.
-    """
+    """Build the exception matching a native error payload."""
 
     payload = parse_error(text)
     kind = payload.kind.strip().lower()
@@ -219,10 +201,9 @@ def error_from_payload(
 
 
 def error_from_message(message: str, url: Optional[str] = None) -> DamnedError:
-    """Backwards-compatible alias for :func:`error_from_payload`."""
+    """Alias for error_from_payload()."""
 
     return error_from_payload(message, url=url)
 
 
-# Alias kept for readability at call sites.
 from_message = error_from_payload

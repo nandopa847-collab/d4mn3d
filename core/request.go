@@ -48,9 +48,7 @@ func (s *Session) Do(req Request) (*Response, error) {
 	return s.DoContext(context.Background(), req)
 }
 
-// DoContext performs one request. Cancelling ctx aborts it (including body
-// reads); a per-request read timeout is applied to response headers and to
-// each body read, while the connect timeout covers dialing and TLS.
+// DoContext performs one request; cancelling ctx aborts it, including body reads.
 func (s *Session) DoContext(parent context.Context, req Request) (resp *Response, err error) {
 	if parent == nil {
 		parent = context.Background()
@@ -126,8 +124,7 @@ func (s *Session) DoContext(parent context.Context, req Request) (resp *Response
 		return nil, &Error{Kind: "invalid_url", Msg: rerr.Error(), URL: rawURL}
 	}
 	if req.BodyStream != nil {
-		// Streaming upload: ContentLength 0 means unknown/chunked. It cannot
-		// be replayed, so GetBody stays nil.
+		// Streaming upload: ContentLength 0 means unknown (chunked).
 		freq.ContentLength = req.ContentLength
 		if freq.ContentLength <= 0 {
 			freq.ContentLength = -1
@@ -168,8 +165,7 @@ func (s *Session) DoContext(parent context.Context, req Request) (resp *Response
 		return nil, control.localError(herr, rawURL)
 	}
 
-	// The body keeps the context alive until closed; each read gets its own
-	// idle timeout so a long download is fine as long as chunks keep arriving.
+	// The body keeps the context alive until closed.
 	bodyRC := io.ReadCloser(&cancelOnClose{ReadCloser: hresp.Body, cancel: cancel})
 	bodyRC = &idleTimeoutBody{rc: bodyRC, timeout: timeout, control: control, rawURL: rawURL}
 
@@ -225,12 +221,7 @@ func (s *Session) requestMode(v string) string {
 	return s.mode
 }
 
-// headerPlan is the per-session, read-only view of the profile's headers. It is
-// built once in NewSession so a request does not re-lower names, re-canonicalize
-// them or rebuild the defaults map on every call.
-//
-// applyHeaders shares the value slices with the plan; every slice has cap 1, so
-// a Header.Add on the request appends into a fresh array and cannot corrupt it.
+// headerPlan is a per-session, read-only view of the profile's default headers.
 type headerPlan struct {
 	order    []string            // canonical order, lower-case
 	extra    []string            // default headers that headerOrder does not list
@@ -281,8 +272,7 @@ func buildHeaderPlan(profile *Profile, order []string, defaults [][2]string) *he
 }
 
 func (p *headerPlan) canonical(name string) string {
-	// A session with default_headers=False has no plan; user headers still go
-	// through the canonical form.
+	// With default_headers=False there is no plan; user headers are canonicalized.
 	if p != nil {
 		if c, ok := p.canon[name]; ok {
 			return c
@@ -291,8 +281,7 @@ func (p *headerPlan) canonical(name string) string {
 	return canonHeader(name)
 }
 
-// applyHeaders puts the profile's canonical order first, with user values
-// replacing defaults in place. Unknown user headers go last, in their order.
+// applyHeaders applies the profile's header order, then user headers.
 func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string, omit []string) {
 	plan := s.plan
 	userVals := make(map[string][]string, len(headers))
@@ -316,8 +305,7 @@ func (s *Session) applyHeaders(freq *fhttp.Request, headers [][2]string, omit []
 		delete(userVals, "host")
 	}
 
-	// omitted is only allocated for the rare redirect case that drops headers
-	// (credentials on a cross-origin hop).
+	// omitted is only used when a redirect drops headers.
 	var omitted map[string]bool
 	if len(omit) > 0 {
 		omitted = make(map[string]bool, len(omit))

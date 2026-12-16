@@ -7,9 +7,7 @@ import (
 	"github.com/bogdanfinn/utls/dicttls"
 )
 
-// ClientHelloSpec builders for owned profiles.  Values come from captures of
-// current browsers (curl_cffi 0.17 / real browser transcripts) and are checked
-// by the baselines in python/damned/_data/baselines.
+// ClientHelloSpec builders for owned profiles.
 
 func customHello(client, version string, spec func() (tls.ClientHelloSpec, error)) tls.ClientHelloID {
 	return tls.ClientHelloID{
@@ -19,11 +17,7 @@ func customHello(client, version string, spec func() (tls.ClientHelloSpec, error
 	}
 }
 
-// firefoxCipherSuites returns Firefox's exact TLS cipher list by major version.
-//
-//	<= 147: 17 suites (ECDSA CBC included, no DHE suites)
-//	153:    16 suites (ECDHE_ECDSA AES-128-CBC dropped)
-//	>= 154: 15 suites (ECDHE_ECDSA AES-256-CBC dropped too)
+// firefoxCipherSuites returns Firefox's cipher list by major version.
 func firefoxCipherSuites(major int) []uint16 {
 	ciphers := []uint16{
 		tls.TLS_AES_128_GCM_SHA256,
@@ -111,9 +105,7 @@ func firefoxClientHelloSpec(major int) (tls.ClientHelloSpec, error) {
 				tls.CertCompressionZstd,
 			}},
 			&tls.GREASEEncryptedClientHelloExtension{
-				// Real Firefox/Chrome GREASE ECH uses one AES-128-GCM suite
-				// and wire payload lengths 144/176/208/240 (utls adds the
-				// 16-byte AEAD tag, hence 128/160/192/224 here).
+				// GREASE ECH uses one AES-128-GCM suite and payload lengths 144/176/208/240.
 				CandidateCipherSuites: []tls.HPKESymmetricCipherSuite{
 					{KdfId: dicttls.HKDF_SHA256, AeadId: dicttls.AEAD_AES_128_GCM},
 				},
@@ -123,8 +115,7 @@ func firefoxClientHelloSpec(major int) (tls.ClientHelloSpec, error) {
 	}, nil
 }
 
-// safariClientHelloSpec is Safari's ClientHello (macOS and iOS share it).
-// Safari 26.0 sends session_ticket; 26.0.1 and 27.x omit it.
+// safariClientHelloSpec is Safari's ClientHello (macOS and iOS).
 func safariClientHelloSpec(sessionTicket bool) (tls.ClientHelloSpec, error) {
 	exts := []tls.TLSExtension{
 		&tls.UtlsGREASEExtension{},
@@ -211,8 +202,7 @@ func init() {
 		ver := strconv.Itoa(v)
 		major := v
 		h2 := h2Spec(firefoxH2Settings, 12517377, pseudoFirefox)
-		// Firefox derives the HEADERS priority weight from the RFC 9218
-		// urgency header; our navigation defaults send "u=0, i".
+		// Firefox sets the HEADERS priority weight from the RFC 9218 urgency header.
 		h2.HeaderPriority = &HTTP2Priority{Weight: 41}
 		ownCatalog["firefox_"+ver] = &catalogProfile{
 			Name:    "firefox_" + ver,
@@ -227,8 +217,7 @@ func init() {
 	}
 	safariH2 := func() *HTTP2Spec {
 		h2 := h2Spec(safariH2Settings, 10420225, pseudoSafari)
-		// Safari sends no PRIORITY flag on HEADERS. A non-nil zero
-		// HeaderPriority makes fhttp's http2 framer omit the flag.
+		// Safari omits the PRIORITY flag on HEADERS (zero HeaderPriority).
 		h2.HeaderPriority = &HTTP2Priority{}
 		return h2
 	}

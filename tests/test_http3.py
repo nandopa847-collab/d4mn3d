@@ -1,8 +1,4 @@
-"""HTTP/3 (QUIC) end-to-end tests.
-
-Local tests run without external network.  The direct QUIC test is marked
-``network`` because it reaches a public HTTP/3-only endpoint.
-"""
+"""HTTP/3 (QUIC) end-to-end tests."""
 
 from __future__ import annotations
 
@@ -60,12 +56,7 @@ def test_http3_direct_network_request() -> None:
 
 
 def test_http3_over_http_proxy_never_goes_direct() -> None:
-    """HTTP/3 por un proxy ``http://`` va por MASQUE CONNECT-UDP.
-
-    Si el túnel no se puede abrir, la petición falla en vez de mandar QUIC
-    directo a la red local.  El puerto se reserva y se cierra, así el dial al
-    proxy se rechaza de inmediato y el error es de proxy, no de timeout.
-    """
+    """HTTP/3 through an http:// proxy uses MASQUE and never falls back to direct UDP."""
     probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     probe.bind(("127.0.0.1", 0))
     port = probe.getsockname()[1]

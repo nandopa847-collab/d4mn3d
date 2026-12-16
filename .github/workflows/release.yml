@@ -1,19 +1,7 @@
 name: Release
 
-# Un tag v* publica en PyPI y crea el GitHub Release con todas las ruedas.
-#
-# Antes del primer tag, ejecuta a mano el workflow CI (botón "Run workflow"):
-# su job "Wheels (todas las plataformas)" compila las cinco ruedas sin publicar
-# nada, y así se comprueba macOS/Windows/arm64 en verde.
-#
-# Requisitos en PyPI (una sola vez):
-#   Your projects -> damned -> Publishing -> Add a pending publisher:
-#     Publisher:      GitHub
-#     Owner:          <tu usuario u organización>
-#     Repository:     <nombre del repo>
-#     Workflow name:  release.yml
-#     Environment:    pypi
-# Los detalles completos están en docs/RELEASING.md.
+# On a v* tag: builds every wheel, publishes them to PyPI (trusted publishing,
+# environment "pypi") and attaches them to the GitHub Release.
 
 on:
   push:

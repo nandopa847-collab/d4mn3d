@@ -1,14 +1,4 @@
-"""Tests de fingerprint contra tls.peet.ws (necesitan red real).
-
-Cada test de perfil solo se ejecuta si existe ``tests/baselines/<perfil>.json``;
-si no, se salta. Los tests de red están marcados con ``network``:
-
-    pytest tests -m "not network"    # no toca la red
-    pytest tests -m network          # solo fingerprints (requiere baseline)
-
-Los tests de normalización usan ``tests/fixtures/peet_all_example.json`` y
-funcionan sin red.
-"""
+"""Fingerprint tests against tls.peet.ws (marked network) and normalization tests."""
 
 from __future__ import annotations
 
@@ -24,7 +14,6 @@ TESTS_DIR = Path(__file__).resolve().parent
 BASELINES_DIR = TESTS_DIR / "baselines"
 FIXTURE = TESTS_DIR / "fixtures" / "peet_all_example.json"
 
-# Perfiles canónicos de la v1 (ver SPEC.md).
 PROFILES = [
     "chrome_120",
     "chrome_131",
@@ -53,7 +42,6 @@ PROFILES = [
     "zalando_android_mobile",
 ]
 
-# Campos que deben coincidir exactamente para considerar el perfil válido.
 STRICT_PATHS = {
     "tls.ja3_hash",
     "tls.ja4",
@@ -65,9 +53,7 @@ STRICT_PATHS = {
     "http2.pseudo_order",
 }
 
-# Chromium (Chrome/Edge/Opera/Brave 106+) permutes its TLS extension order on
-# every connection, as real Chrome does: JA3 changes, JA4 (which sorts the
-# extensions) stays identical.  Firefox and Safari do not permute.
+# Chromium profiles randomize TLS extension order per connection.
 CHROMIUM_PREFIXES = ("chrome_", "brave_", "opera_", "edge_")
 
 REQUEST_TIMEOUT = 30.0
@@ -88,9 +74,7 @@ def _render(rows) -> str:
     return buffer.getvalue()
 
 
-# ---------------------------------------------------------------------------
 # Tests sin red
-# ---------------------------------------------------------------------------
 
 def test_normalize_fixture_extracts_known_fields():
     payload = core.load_json(FIXTURE)
@@ -167,9 +151,7 @@ def test_baseline_files_are_valid():
         assert data.get("source"), "%s: falta source" % path
 
 
-# ---------------------------------------------------------------------------
 # Tests con red (marcados network)
-# ---------------------------------------------------------------------------
 
 @pytest.mark.network
 @pytest.mark.parametrize("profile", PROFILES)
@@ -252,7 +234,7 @@ def test_firefox_and_safari_keep_a_stable_ja3(profile, damned_module):
 
 @pytest.mark.network
 def test_baselines_match_known_profiles(damned_module):
-    """Avisa de baselines huérfanos (perfil que ya no existe en la v1)."""
+    """Fail if a baseline exists for a profile not in PROFILES."""
     if not BASELINES_DIR.is_dir():
         pytest.skip("no hay tests/baselines/")
     unknown = [

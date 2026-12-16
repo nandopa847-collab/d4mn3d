@@ -7,13 +7,8 @@ import (
 	tls "github.com/bogdanfinn/utls"
 )
 
-// This file is damned's own browser profile catalog.
-//
-// Profiles declared here take precedence over the legacy compatibility table
-// in internal/legacyprofiles.  Each profile is built from browser parameters
-// (TLS ClientHello, HTTP/2 SETTINGS/window/pseudo-header order, default
-// headers) and is verified against real browser captures with the baselines
-// shipped under python/damned/_data/baselines.
+// Browser profiles owned by damned. Values are checked against the
+// bundled baselines.
 
 type catalogProfile struct {
 	Name        string
@@ -52,8 +47,7 @@ var (
 	pseudoSafari  = []string{":method", ":scheme", ":authority", ":path"}
 	pseudoFirefox = []string{":method", ":path", ":authority", ":scheme"}
 
-	// Chrome desktop (152-155): SETTINGS 1,2,4,6 and the fixed 15 MiB
-	// connection window (15663105 = 0xef0001 - 1).
+	// Chrome desktop (152-155): SETTINGS 1,2,4,6 and a fixed 15 MiB window.
 	chromeH2Settings = []HTTP2Setting{
 		{ID: uint16(http2.SettingHeaderTableSize), Value: 65536},
 		{ID: uint16(http2.SettingEnablePush), Value: 0},
@@ -61,8 +55,7 @@ var (
 		{ID: uint16(http2.SettingMaxHeaderListSize), Value: 262144},
 	}
 
-	// Safari 26/27 desktop+iOS: SETTINGS wire order is 2,3,4,9 (no
-	// HEADER_TABLE_SIZE entry, 2 MiB initial window, RFC 9218 priorities).
+	// Safari desktop/iOS: SETTINGS 2,3,4,9, 2 MiB window, RFC 9218 priorities.
 	safariH2Settings = []HTTP2Setting{
 		{ID: uint16(http2.SettingEnablePush), Value: 0},
 		{ID: uint16(http2.SettingMaxConcurrentStreams), Value: 100},
@@ -79,8 +72,7 @@ var (
 	}
 )
 
-// ownCatalog holds damned's maintained profiles.  Legacy names still resolve
-// through internal/legacyprofiles.
+// ownCatalog holds damned's built-in profiles.
 var ownCatalog = map[string]*catalogProfile{
 	"chrome_155": {
 		Name:        "chrome_155",
@@ -93,8 +85,7 @@ var ownCatalog = map[string]*catalogProfile{
 			PseudoOrder:       append([]string(nil), pseudoChrome...),
 			HeaderTableSize:   65536,
 			InitialWindowSize: 6291456,
-			// Real Chrome marks the first HEADERS frame with priority
-			// weight 256, exclusive, depending on stream 0.
+			// Chrome sends HEADERS priority: weight 256, exclusive, dep 0.
 			HeaderPriority: &HTTP2Priority{Exclusive: true, Weight: 255},
 		},
 		HTTP3: chromeHTTP3Spec(),

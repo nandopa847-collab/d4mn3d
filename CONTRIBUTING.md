@@ -12,12 +12,12 @@ Requisitos:
 - Python 3.9+ (probado con 3.12) y `pytest` para las pruebas.
 
 ```bash
-python scripts/build.py            # .so / .dylib / .dll según el sistema, copiado a python/damned/_lib/
-pip install -e python              # opcional, para usar el paquete instalado
+python scripts/build.py
+pip install -e python
 ```
 
-`./scripts/build.sh` sigue funcionando como envoltorio. El mismo comando vale en
-Linux, macOS y Windows (en Windows, con mingw-w64: cgo no usa MSVC).
+En Windows usa mingw-w64 (cgo no funciona con MSVC). `./scripts/build.sh` hace
+lo mismo.
 
 ## Pruebas
 
@@ -86,32 +86,19 @@ congela el error. `Session.diagnose()` usa esos baselines empaquetados.
 
 ## Empaquetado y release
 
-La rueda incluye el motor nativo (`libdamned.so`, `libdamned.dylib` o
-`damned.dll`), por eso es de plataforma (`py3-none-<plataforma>`) aunque el
-código Python sea puro.
-
 ```bash
-./scripts/check_wheel.sh
+./scripts/check_wheel.sh   # construye y prueba la rueda de esta plataforma
 ```
 
-Ese script compila el motor, genera la rueda con `python -m build`, comprueba el
-tag `py3-none-*`, la instala en un venv limpio y ejecuta `scripts/wheel_smoke.py`
-(servidor HTTP local, sin red). Valida solo la plataforma actual; las ruedas
-manylinux, macOS y Windows las construye `.github/workflows/wheel.yml` en
-runners nativos, con `auditwheel repair` en Linux.
+Las ruedas de Linux (x86_64/aarch64), macOS (x86_64/arm64) y Windows x64 se
+construyen, prueban y publican en `.github/workflows/release.yml` al subir un tag
+`v*` (trusted publishing de PyPI, entorno `pypi`). Antes, sube la versión en
+`python/pyproject.toml` y `python/damned/__init__.py` (`scripts/check_version.py`
+lo comprueba):
 
-Para publicar, la guía completa está en [`docs/RELEASING.md`](docs/RELEASING.md).
-Resumen:
-
-1. Sube la versión en `python/pyproject.toml` y en `python/damned/__init__.py`
-   (`python scripts/check_version.py` lo comprueba).
-2. Crea y sube el tag: `git tag v0.1.0 && git push origin v0.1.0`.
-3. `release.yml` comprueba el tag, construye las cinco ruedas, las prueba y las
-   publica en PyPI y en la GitHub Release.
-
-La publicación usa *trusted publishing* (OIDC), sin tokens: en PyPI, configura
-el publisher del proyecto `damned` con repositorio, workflow `release.yml` y
-entorno `pypi`. El entorno `pypi` debe existir también en GitHub.
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
 
 ## Licencia
 

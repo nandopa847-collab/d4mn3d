@@ -1,14 +1,4 @@
-"""Fingerprint diagnostics against a peet.ws-compatible endpoint.
-
-``Session.diagnose()`` fetches a fingerprint echo (by default
-``https://tls.peet.ws/api/all``), normalizes it and compares it field by field
-with the baseline shipped for the session's profile.  Only the Python standard
-library is used, and the module is importable without the native library.
-
-The normalization/comparison helpers here are also re-exported by
-``scripts/fingerprint_core.py`` so the CLI scripts and the package share one
-implementation.
-"""
+"""Fingerprint normalization and comparison against bundled baselines."""
 
 from __future__ import annotations
 
@@ -26,8 +16,6 @@ DEFAULT_DIAGNOSE_URL = "https://tls.peet.ws/api/all"
 
 PEET_ALL_URL = "https://tls.peet.ws/api/all"
 
-# tls_version_negotiated / tls_version_record son números de versión TLS en
-# decimal (769=TLS1.0 ... 772=TLS1.3).
 TLS_VERSION_NAMES = {
     769: "TLS 1.0",
     770: "TLS 1.1",
@@ -35,11 +23,8 @@ TLS_VERSION_NAMES = {
     772: "TLS 1.3",
 }
 
-# Prefijo de dos letras que JA4 usa para el ALPN negociado.
 JA4_ALPN = {"h2": ["h2"], "h1": ["http/1.1"], "h3": ["h3"]}
 
-# HTTP/2 SETTINGS: nombre -> id, solo para reconstruir ids cuando la respuesta
-# no trae ``akamai_fingerprint`` (fallback).
 SETTINGS_IDS = {
     "HEADER_TABLE_SIZE": 1,
     "ENABLE_PUSH": 2,
@@ -56,21 +41,11 @@ PSEUDO_BY_LETTER = {
     "p": ":path",
 }
 
-# Campos que se comparan y su nivel de exigencia.
-#   critical -> un DIFF debe fallar el test / devolver exit != 0
-#   info     -> se imprime el DIFF pero no rompe (depende de cabeceras de la
-#               petición o de detalles del servidor)
 COMPARE_FIELDS = [
-    # peetprint hashes the whole ClientHello ignoring extension order and
-    # GREASE, so it is stable for Chromium (which permutes extensions on every
-    # connection) and still catches a profile that drifts, e.g. a different
-    # trust-anchor list.
     ("tls.peetprint_hash", "peetprint", "critical"),
     ("tls.ja4", "ja4", "critical"),
     ("tls.tls_version", "tls_version", "critical"),
     ("tls.alpn", "alpn", "critical"),
-    # JA3 includes the extension order: informational for Chromium, whose
-    # JA3 changes legitimately on every connection.
     ("tls.ja3_hash", "ja3_hash", "info"),
     ("tls.ciphers", "cipher_suites", "info"),
     ("http2.akamai_fingerprint", "akamai", "info"),
@@ -96,7 +71,7 @@ def _extension_name(ext) -> str | None:
 
 
 def _extension_id(name: str | None):
-    """``"supported_groups (10)"`` -> 10; ``"server_name (0)"`` -> 0."""
+    """Extract the numeric id from an extension name."""
     if not name:
         return None
     match = re.search(r"\((\d+)\)\s*$", name)
@@ -104,7 +79,7 @@ def _extension_id(name: str | None):
 
 
 def _header_name(item: str) -> str:
-    """``":method: GET"`` -> ``":method"``; ``"accept: */*"`` -> ``"accept"``."""
+    """Extract the lower-case header name from a raw line."""
     item = str(item)
     if item.startswith(":"):
         return ":" + item[1:].split(":", 1)[0].strip().lower()
@@ -125,7 +100,6 @@ def _tls_version(tls: dict) -> str | None:
 
 
 def _alpn(payload: dict, tls: dict) -> list[str] | None:
-    # 1) La extensión ALPN, si peet incluye su contenido.
     for ext in tls.get("extensions") or []:
         name = _extension_name(ext) or ""
         if "application_layer_protocol_negotiation" not in name:
@@ -140,7 +114,6 @@ def _alpn(payload: dict, tls: dict) -> list[str] | None:
                 return [part for part in re.split(r"[,\s]+", value.strip()) if part]
         data = ext.get("data")
         if isinstance(data, str) and data.strip():
-            # Formato hex "026832" -> 02 (longitud) 6832 ("h2").
             try:
                 raw = bytes.fromhex(data.strip())
             except ValueError:
@@ -156,7 +129,6 @@ def _alpn(payload: dict, tls: dict) -> list[str] | None:
                 if protocols:
                     return protocols
 
-    # 2) El ALPN va codificado en el prefijo de JA4: "t13d3013h2_...".
     ja4 = (tls.get("ja4") or "").strip()
     match = re.match(r"^t\d{2}[di]\d{2}\d{2}([a-z0-9]{2})", ja4)
     if match:
@@ -167,7 +139,6 @@ def _alpn(payload: dict, tls: dict) -> list[str] | None:
             return []
         return [token]
 
-    # 3) Último recurso: la versión HTTP que reporta peet.
     http_version = (payload.get("http_version") or "").lower()
     if http_version in ("h2", "http/2", "http/2.0"):
         return ["h2"]
@@ -305,7 +276,7 @@ def normalize_peet(
     url: str | None = None,
     generated_at: str | None = None,
 ) -> dict:
-    """Convierte la respuesta cruda de peet.ws en un JSON estable y comparable."""
+    """Normalize a peet.ws response into a comparable dict."""
     if not isinstance(payload, dict):
         raise ValueError("la respuesta de peet.ws no es un objeto JSON")
 
@@ -351,7 +322,7 @@ def get_path(data, path: str):
 
 
 def _canonical(value):
-    """Normaliza para comparar: strings sin espacios y casefold; listas ídem."""
+    """Normalize values for comparison (trimmed, case-insensitive strings)."""
     if isinstance(value, str):
         return value.strip().casefold()
     if isinstance(value, list):
@@ -369,7 +340,7 @@ _GREASE_CIPHER_RE = re.compile(r"^TLS_GREASE\b.*$", re.IGNORECASE)
 
 
 def _normalize_grease_ciphers(value):
-    """GREASE cipher names carry a random hex value; compare them by label."""
+    """Replace GREASE cipher names with a stable label."""
 
     if isinstance(value, list):
         return [
@@ -382,7 +353,7 @@ def _normalize_grease_ciphers(value):
 
 
 def compare_fingerprints(new: dict, baseline: dict, fields=None) -> list[dict]:
-    """Devuelve una fila por campo con estado OK / DIFF / SKIP / MISSING."""
+    """Compare each field and return one row per field."""
     rows = []
     for path, label, level in (fields or COMPARE_FIELDS):
         expected = get_path(baseline, path)
@@ -419,7 +390,7 @@ def summarize(rows: list[dict]) -> dict:
 
 
 def first_difference(expected, actual):
-    """Para listas: (índice, valor_baseline, valor_actual) del primer cambio."""
+    """Return the first difference between two values."""
     if isinstance(expected, list) and isinstance(actual, list):
         for index, (left, right) in enumerate(zip(expected, actual)):
             if not _equal(left, right):
@@ -555,12 +526,10 @@ def print_key_values(normalized: dict, out=None) -> None:
     print(render_table(["campo", "valor"], rows), file=out)
 
 
-# ---------------------------------------------------------------------------
 # Baselines and Diagnosis
-# ---------------------------------------------------------------------------
 
 def available_baselines() -> List[str]:
-    """Profile names that ship with a bundled baseline."""
+    """Names of profiles with a bundled baseline."""
 
     if not BASELINES_DIR.is_dir():
         return []
@@ -568,7 +537,7 @@ def available_baselines() -> List[str]:
 
 
 def load_baseline(profile: str) -> Optional[dict]:
-    """Load the bundled baseline for ``profile`` (or None if there is none)."""
+    """Load the bundled baseline for a profile, or None."""
 
     key = str(profile or "").strip().lower().replace("-", "_")
     if not key or "/" in key or key.startswith("."):
@@ -585,16 +554,7 @@ def load_baseline(profile: str) -> Optional[dict]:
 
 @dataclass
 class Diagnosis:
-    """Result of :meth:`damned.Session.diagnose`.
-
-    Attributes:
-        profile: profile that was measured.
-        url: endpoint that produced the fingerprint.
-        baseline_profile: profile whose baseline was compared, or None.
-        fingerprint: normalized fingerprint (see :func:`normalize_peet`).
-        rows: one dict per compared field (path, label, level, status,
-            expected, actual).
-    """
+    """Result of Session.diagnose()."""
 
     profile: str
     url: str
@@ -620,7 +580,7 @@ class Diagnosis:
 
     @property
     def ok(self) -> bool:
-        """True when a baseline exists and every critical field matches."""
+        """True when a baseline exists and all critical fields match."""
 
         return self.baseline_profile is not None and not self.critical_differences
 
@@ -668,7 +628,7 @@ _CHROMIUM_FAMILIES = ("chrome", "brave", "opera", "edge")
 
 
 def is_chromium_profile(profile: str) -> bool:
-    """Chromium (Chrome/Edge/Opera/Brave 106+) permutes TLS extensions."""
+    """True for Chromium-based profiles."""
 
     key = str(profile or "").strip().lower().replace("-", "_")
     family = key.split("_", 1)[0]
@@ -676,15 +636,14 @@ def is_chromium_profile(profile: str) -> bool:
 
 
 def _apply_profile_rules(rows: List[Dict[str, Any]], profile: str) -> None:
-    """Downgrade fields that legitimately vary for this profile's family."""
+    """Apply profile-specific comparison rules."""
 
     if not is_chromium_profile(profile):
         return
     for row in rows:
         if row["path"] != "tls.ja3_hash":
             continue
-        # Real Chrome shuffles TLS extensions per connection: JA3 changes every
-        # time while JA4 (sorted extensions) stays stable.  Not a mismatch.
+        # Chromium randomizes extension order per connection, so JA3 varies.
         row["level"] = "info"
         row["status"] = "SKIP"
         row["note"] = (
@@ -699,7 +658,7 @@ def diagnose_payload(
     url: str = DEFAULT_DIAGNOSE_URL,
     baseline: Optional[dict] = None,
 ) -> Diagnosis:
-    """Normalize ``payload`` and compare it with the baseline for ``profile``."""
+    """Compare a peet.ws payload against the baseline for a profile."""
 
     normalized = normalize_peet(payload, profile=profile, url=url)
     baseline_profile: Optional[str] = None

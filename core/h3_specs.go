@@ -6,12 +6,7 @@ import (
 	profiles "damned/internal/legacyprofiles"
 )
 
-// HTTP/3 fingerprint fields of a browser profile.
-//
-// Settings/SettingsOrder are the non-RFC HTTP/3 SETTINGS the browser sends in
-// its SETTINGS frame; quic-go fills in MAX_FIELD_SECTION_SIZE (0x6),
-// H3_DATAGRAM (0x33) and ENABLE_CONNECT_PROTOCOL (0x8) from the fields below
-// and writes everything in SettingsOrder order.
+// HTTP3Spec describes the HTTP/3 fingerprint fields of a profile.
 type HTTP3Spec struct {
 	Settings               map[uint64]uint64
 	SettingsOrder          []uint64
@@ -21,18 +16,13 @@ type HTTP3Spec struct {
 	MaxResponseHeaderBytes int
 	EnableDatagrams        bool
 	EnableExtendedConnect  bool
-	// GreaseSetting adds one random Chrome-style GREASE HTTP/3 setting
-	// (id 0x1f*N+0x21, random uint32 value) per connection at the end of
-	// SettingsOrder.
+	// GreaseSetting adds a random Chrome-style GREASE setting.
 	GreaseSetting bool
-	// ConnectionIDLength is the QUIC source connection ID length in bytes;
-	// 0 is Chromium's empty SCID.
+	// ConnectionIDLength is the QUIC source connection ID length (0 = empty).
 	ConnectionIDLength int
 }
 
-// chromeHTTP3Spec matches captured Chromium 158 HTTP/3 traffic: SETTINGS
-// 1=65536, 6=262144, 7=100, 0x33=1 plus a random GREASE setting, GREASE control
-// frame and PRIORITY_UPDATE (984832), and a zero-length source connection ID.
+// chromeHTTP3Spec matches Chromium HTTP/3 traffic.
 func chromeHTTP3Spec() *HTTP3Spec {
 	return &HTTP3Spec{
 		Settings: map[uint64]uint64{
@@ -50,9 +40,7 @@ func chromeHTTP3Spec() *HTTP3Spec {
 	}
 }
 
-// firefoxHTTP3Spec matches captured Firefox 161 HTTP/3 traffic and the
-// legacy Firefox table: fixed settings, no PRIORITY_UPDATE, GREASE control
-// frame, and a 3-byte source connection ID.
+// firefoxHTTP3Spec matches Firefox HTTP/3 traffic.
 func firefoxHTTP3Spec() *HTTP3Spec {
 	settings := map[uint64]uint64{
 		1:         65536,
@@ -74,9 +62,7 @@ func firefoxHTTP3Spec() *HTTP3Spec {
 	}
 }
 
-// safariHTTP3Spec is a conservative Safari fingerprint built from the
-// reference Safari H3 settings in the legacy table.  Safari's QUIC ClientHello
-// and HTTP/3 frames have not been captured directly; see README/SPEC.
+// safariHTTP3Spec is a conservative Safari-like HTTP/3 layout.
 func safariHTTP3Spec() *HTTP3Spec {
 	settings := map[uint64]uint64{
 		1:         65536,
@@ -129,8 +115,7 @@ func containsUint64(list []uint64, v uint64) bool {
 	return false
 }
 
-// buildLegacyHTTP3 converts the HTTP/3 fields of a legacy compatibility
-// profile into an HTTP3Spec.  Profiles without HTTP/3 settings get nil.
+// buildLegacyHTTP3 converts legacy HTTP/3 fields into an HTTP3Spec.
 func buildLegacyHTTP3(key string, cp profiles.ClientProfile) *HTTP3Spec {
 	rawSettings := cp.GetHttp3Settings()
 	order := cp.GetHttp3SettingsOrder()
@@ -151,9 +136,7 @@ func buildLegacyHTTP3(key string, cp profiles.ClientProfile) *HTTP3Spec {
 		spec.PseudoOrder = pseudoOrderForFamily(family)
 	}
 
-	// SETTINGS_MAX_FIELD_SECTION_SIZE (0x6) and H3_DATAGRAM (0x33) are
-	// carried by dedicated Transport fields; everything else (including
-	// ENABLE_CONNECT_PROTOCOL 0x8) stays in AdditionalSettings.
+	// 0x6 and 0x33 live in dedicated Transport fields; the rest go in AdditionalSettings.
 	for id, val := range rawSettings {
 		switch id {
 		case 0x6, 0x33:
@@ -193,8 +176,7 @@ func buildLegacyHTTP3(key string, cp profiles.ClientProfile) *HTTP3Spec {
 		if id == 0x6 || id == 0x33 || seen[id] {
 			continue
 		}
-		// Deterministic order for unordered leftovers is unnecessary for
-		// the shipped profiles (all list every id), but avoid duplicates.
+		// Avoid duplicate setting ids.
 		spec.SettingsOrder = append(spec.SettingsOrder, id)
 		seen[id] = true
 	}

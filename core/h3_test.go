@@ -402,9 +402,7 @@ func TestHTTP3FirefoxRoundTrip(t *testing.T) {
 			t.Fatalf("pseudo order = %v, want %v", names, wantPseudo)
 		}
 	}
-	// Default Firefox navigation headers include the RFC 9218 priority
-	// header; what must differ from Chrome is the missing PRIORITY_UPDATE
-	// control frame (checked below).
+	// Firefox defaults include the RFC 9218 priority header but no PRIORITY_UPDATE.
 	if vals := headerValues(reqs[0], "priority"); len(vals) != 1 || vals[0] != "u=0, i" {
 		t.Fatalf("Firefox priority header = %v, want [u=0, i]", vals)
 	}

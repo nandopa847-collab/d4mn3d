@@ -95,7 +95,7 @@ def test_parse_invalid_json_falls_back_to_plain_message() -> None:
     assert isinstance(error, DamnedError)
     assert error.message == "{not json"
 
-    # A plain legacy "kind: message" string is still classified.
+    # Legacy plain-text errors are still classified.
     legacy = error_from_payload("timeout: deadline exceeded")
     assert isinstance(legacy, DamnedTimeout)
     assert legacy.kind == "timeout"
@@ -224,9 +224,7 @@ def test_cookie_jar_public_api() -> None:
     assert len(jar) == 0
 
 
-# ---------------------------------------------------------------------------
 # challenge detection + solver hook
-# ---------------------------------------------------------------------------
 def _challenge_response(status=403, headers=(), body=b"<html>Just a moment...</html>"):
     return Response(
         status,
@@ -262,7 +260,7 @@ def test_detect_challenge_other_vendors() -> None:
 def test_detect_challenge_ignores_real_pages() -> None:
     assert detect_challenge(_challenge_response(200, body=b"<html>Cloudflare docs</html>")) is None
     assert detect_challenge(_challenge_response(404, body=b"not found")) is None
-    # A 200 that merely mentions cloudflare must not be treated as a challenge.
+    # A normal 200 page mentioning cloudflare is not a challenge.
     assert detect_challenge(_challenge_response(200, body=b"we use cloudflare")) is None
 
 

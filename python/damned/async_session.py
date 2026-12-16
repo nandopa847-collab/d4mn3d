@@ -1,10 +1,4 @@
-"""Asynchronous wrapper around :class:`damned.Session`.
-
-The native ABI is blocking, so each request runs in an executor thread via
-``loop.run_in_executor``. Cancelling the asyncio task cancels the native
-request through the shared cancellation scope (including blocking body reads).
-Headers and cookies are shared with the underlying synchronous session.
-"""
+"""Async wrapper over Session; requests run in an executor thread."""
 
 from __future__ import annotations
 
@@ -20,7 +14,7 @@ __all__ = ["AsyncSession"]
 
 
 class AsyncSession:
-    """``async`` counterpart of :class:`Session` with the same API."""
+    """Async version of Session."""
 
     def __init__(
         self,
@@ -91,9 +85,6 @@ class AsyncSession:
 
     # -- requests -----------------------------------------------------
     async def request(self, method: str, url: str, **kwargs: Any) -> Response:
-        # Cancelling the asyncio task aborts the native request (and any
-        # blocking response-body read) instead of leaving it running in the
-        # worker thread.
         scope = _CancelScope()
         kwargs["_cancel_scope"] = scope
         loop = asyncio.get_running_loop()
@@ -101,9 +92,7 @@ class AsyncSession:
         future = loop.run_in_executor(None, call)
 
         def _consume(fut: "asyncio.Future[Any]") -> None:
-            # If the coroutine was cancelled, its worker may still finish
-            # later with a DamnedCancelled; retrieve it so asyncio does not
-            # log "exception was never retrieved".
+            # Retrieve the worker's exception so asyncio does not warn.
             try:
                 if not fut.cancelled():
                     fut.exception()
@@ -151,7 +140,7 @@ class AsyncSession:
     async def diagnose(
         self, url: str = DEFAULT_DIAGNOSE_URL, **kwargs: Any
     ) -> Diagnosis:
-        """Async :meth:`Session.diagnose`; runs the fetch in a worker thread."""
+        """Async Session.diagnose()."""
 
         return await asyncio.to_thread(self._session.diagnose, url, **kwargs)
 

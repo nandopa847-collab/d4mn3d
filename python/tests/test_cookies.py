@@ -1,4 +1,4 @@
-"""Unit tests for the browser-grade cookie jar (no native library needed)."""
+"""Unit tests for the cookie jar."""
 
 from __future__ import annotations
 
@@ -18,9 +18,7 @@ def _set(jar: CookieJar, header: str, url: str = "https://example.com/") -> bool
     return jar.set_from_set_cookie(header, url)
 
 
-# ---------------------------------------------------------------------------
 # Set-Cookie parsing
-# ---------------------------------------------------------------------------
 def test_parser_handles_awkward_values() -> None:
     cases = {
         "token=abc=def==; Path=/": ("token", "abc=def=="),
@@ -44,7 +42,7 @@ def test_parser_rejects_garbage_but_keeps_valid_part() -> None:
     assert parse_set_cookie("no-equals-sign") is None
     assert parse_set_cookie("=value") is None
     assert parse_set_cookie("bad name=1") is None
-    # CR/LF injection is defused, not crashed on.
+    # CR/LF injection is stripped.
     parsed = parse_set_cookie("a=1\r\nX-Evil: 1; Path=/")
     assert parsed is not None and parsed.name == "a"
 
@@ -77,9 +75,7 @@ def test_cookie_date_formats(text: str, expected: float) -> None:
     assert parse_cookie_date(text) == expected
 
 
-# ---------------------------------------------------------------------------
 # scoping: domain, path, secure
-# ---------------------------------------------------------------------------
 def test_host_only_cookie_is_not_shared_with_subdomains_or_parent() -> None:
     jar = CookieJar()
     _set(jar, "a=1; Path=/", "https://sub.example.com/")
@@ -96,7 +92,6 @@ def test_domain_cookie_matches_subdomains_and_rejects_foreign_domains() -> None:
     assert jar.header_for("https://api.example.com/") == "a=1"
     assert jar.header_for("https://notexample.com/") == ""
 
-    # A server cannot set a cookie for a domain it does not belong to.
     assert not _set(jar, "b=2; Domain=other.com; Path=/", "https://sub.example.com/")
     assert "b" not in jar
 
@@ -106,7 +101,6 @@ def test_public_suffix_cookies_are_rejected() -> None:
     assert not _set(jar, "x=1; Domain=com; Path=/", "https://example.com/")
     assert not _set(jar, "x=1; Domain=co.uk; Path=/", "https://site.co.uk/")
     assert not _set(jar, "x=1; Domain=github.io; Path=/", "https://user.github.io/")
-    # ...but the host itself may still set a host-only cookie.
     assert _set(jar, "ok=1; Path=/", "https://user.github.io/")
     assert jar.header_for("https://user.github.io/") == "ok=1"
     assert jar.header_for("https://other.github.io/") == ""
@@ -131,16 +125,13 @@ def test_default_path_and_path_matching() -> None:
 
     assert jar.header_for("https://example.com/a/b/next") == "section=2; dir=3; root=1"
     assert jar.header_for("https://example.com/a") == "root=1"
-    # /a/b must not match /a/bc
     assert jar.header_for("https://example.com/a/bc") == "root=1"
 
 
 def test_secure_cookies() -> None:
     jar = CookieJar()
-    # A browser refuses to create a Secure cookie from an insecure origin...
     assert not _set(jar, "s=1; Secure; Path=/", "http://example.com/")
     assert jar.header_for("https://example.com/") == ""
-    # ...except on localhost, which is a trustworthy origin.
     assert _set(jar, "local=1; Secure; Path=/", "http://127.0.0.1:8000/")
     assert jar.header_for("http://127.0.0.1:8000/") == "local=1"
 
@@ -164,9 +155,7 @@ def test_cookie_prefixes() -> None:
     assert "c" not in jar and "d" not in jar
 
 
-# ---------------------------------------------------------------------------
 # lifetime: expires, max-age, deletion
-# ---------------------------------------------------------------------------
 def test_max_age_zero_and_past_expires_delete() -> None:
     jar = CookieJar()
     _set(jar, "sid=1; Path=/", "https://example.com/")
@@ -209,9 +198,7 @@ def test_expired_cookies_are_not_sent() -> None:
     assert len(jar) == 0
 
 
-# ---------------------------------------------------------------------------
 # ordering, replacement, limits
-# ---------------------------------------------------------------------------
 def test_replacement_keeps_creation_order() -> None:
     jar = CookieJar()
     _set(jar, "a=1; Path=/", "https://example.com/")
@@ -242,9 +229,7 @@ def test_limits_evict_least_recently_used() -> None:
     assert set(jar) == {"c", "d"}
 
 
-# ---------------------------------------------------------------------------
 # programmatic API
-# ---------------------------------------------------------------------------
 def test_programmatic_set_and_management() -> None:
     jar = CookieJar()
     jar.set("host", "1", domain="example.com")
@@ -285,9 +270,7 @@ def test_update_from_dict_and_jar() -> None:
     assert jar.get("c") == "3"
 
 
-# ---------------------------------------------------------------------------
 # Response.cookies and multiple Set-Cookie headers
-# ---------------------------------------------------------------------------
 def test_response_cookies_parses_every_header_with_tricky_values() -> None:
     response = Response(
         200,
@@ -317,9 +300,7 @@ def test_multiple_set_cookie_headers_all_land_in_the_jar() -> None:
     assert jar.header_for("https://example.com/app/page") == 'q="x y"; a=1; jwt=a=b=='
 
 
-# ---------------------------------------------------------------------------
 # Netscape cookies.txt persistence
-# ---------------------------------------------------------------------------
 def test_save_and_load_netscape_cookies(tmp_path) -> None:
     import time
 

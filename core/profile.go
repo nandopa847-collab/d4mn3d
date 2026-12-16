@@ -52,9 +52,7 @@ type Profile struct {
 	DefaultHeaders [][2]string
 	// Platform is the OS the profile claims to be ("Linux", "macOS", "iOS", ...).
 	Platform string
-	// ShuffleExtensions is true for Chromium profiles: real Chrome permutes
-	// its TLS extension order on every connection (Chrome 106+), so JA3
-	// changes while JA4 stays stable.  Firefox and Safari do not.
+	// ShuffleExtensions is true for Chromium profiles, which randomize extension order.
 	ShuffleExtensions bool
 }
 
@@ -65,8 +63,7 @@ var familiesByLen = []string{
 	"chrome", "firefox", "safari", "opera", "edge", "brave",
 }
 
-// aliases maps the short names to a family; the concrete version is the
-// newest one upstream ships.
+// aliases maps short profile names to their family.
 var aliases = map[string]string{
 	"chrome":  "chrome",
 	"firefox": "firefox",
@@ -87,8 +84,7 @@ var (
 	known      map[string]bool
 )
 
-// knownProfiles is the set of canonical names: owned catalog plus legacy
-// compatibility table.
+// knownProfiles is the set of canonical profile names.
 func knownProfiles() map[string]bool {
 	knownOnce.Do(func() {
 		known = make(map[string]bool, len(ownCatalog)+len(profiles.MappedTLSClients))
@@ -102,8 +98,7 @@ func knownProfiles() map[string]bool {
 	return known
 }
 
-// latestByFamily picks the highest version per family, preferring an owned
-// profile over a legacy one with the same version.
+// latestByFamily picks the newest version per family.
 func latestByFamily() map[string]string {
 	latestOnce.Do(func() {
 		latest = make(map[string]string)
@@ -203,8 +198,7 @@ func ResolveAlias(name string) string {
 	return key
 }
 
-// insertVersionSeparator turns "chrome133" into "chrome_133" and
-// "safari15_5" into "safari_15_5" (curl_cffi spells profiles that way).
+// insertVersionSeparator normalizes names like "chrome133" to "chrome_133".
 func insertVersionSeparator(name string) string {
 	for i := 1; i < len(name); i++ {
 		prev, cur := name[i-1], name[i]
@@ -332,13 +326,7 @@ func buildHTTP2Spec(cp profiles.ClientProfile) *HTTP2Spec {
 	return spec
 }
 
-// defaultsFor returns the header values and the canonical send order.
-//
-// Values mirror real browsers for each major version: Chrome's sec-ch-ua
-// GREASE brand/version is its deterministic algorithm (seed = major), the
-// brand order and the presence of priority/zstd follow captured traffic, and
-// Safari's iOS engine token is 604.1 (not 605.1.15).  Header order is part of
-// the fingerprint: it is the exact order a fresh browser sends on navigation.
+// defaultsFor returns the profile's default headers and their send order.
 func defaultsFor(name, family, version string) ([][2]string, []string) {
 	major := parseMajor(version)
 
@@ -477,15 +465,6 @@ func defaultsFor(name, family, version string) ([][2]string, []string) {
 }
 
 // secCHUA builds the sec-ch-ua value Chrome sends for a major version.
-//
-// Chrome's algorithm (components/embedder_support/user_agent_utils.cc) builds
-// the base list [GREASE brand, Chromium, product] and then permutes it with a
-// stable permutation seeded by the major version.  Reproducing the algorithm
-// instead of a per-version table keeps every future Chrome version exact:
-//
-//	version = {"8","99","24"}[major % 3]
-//	name    = "Not" + c[major % 11] + "A" + c[(major+1) % 11] + "Brand"
-//	shuffled[orders[major % 6][i]] = base[i]
 func secCHUA(product string, major int) string {
 	chars := []byte{' ', '(', ':', '-', '.', '/', ')', ';', '=', '?', '_'}
 	gver := []string{"8", "99", "24"}[major%3]
@@ -498,8 +477,7 @@ func secCHUA(product string, major int) string {
 	}
 
 	if product != "Google Chrome" {
-		// Branded Chromium derivatives add their own brand; keep the
-		// conventional order for them until each has a captured baseline.
+		// Branded Chromium derivatives keep the conventional order.
 		return strings.Join([]string{base[0], base[1], base[2]}, ", ")
 	}
 

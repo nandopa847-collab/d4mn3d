@@ -1,19 +1,7 @@
 #!/usr/bin/env python3
-"""Local performance benchmark: damned vs curl_cffi vs primp vs requests.
+"""Local performance benchmark against benchmarks/server.
 
-The origin is ``benchmarks/server`` (Go): a fixed 15-byte body and a
-``/bytes/<n>`` stream, served over plain HTTP/1.1 and over TLS with ALPN
-``h2``/``http/1.1``.  Running on loopback removes network noise, so the numbers
-measure client overhead (Python bridge, TLS/HTTP state machine) instead of RTT.
-
-Examples::
-
-    python benchmarks/perf.py                       # todos los clientes
-    python benchmarks/perf.py --clients damned,curl_cffi --quick
-    python benchmarks/perf.py --json benchmarks/results/perf.json
-
-Requires Go (to build the origin) and the comparison libraries.  Missing
-clients are skipped with a warning, so ``damned`` alone always works.
+    python benchmarks/perf.py [--clients damned,curl_cffi] [--quick]
 """
 
 from __future__ import annotations
@@ -35,9 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SERVER_BIN = REPO_ROOT / "benchmarks" / ".bin" / "benchserver"
 PROFILE = "chrome_152"  # versión con perfil equivalente en los tres clientes
 
-# ---------------------------------------------------------------------------
-# Origen
-# ---------------------------------------------------------------------------
+# Origin server
 
 
 def build_server(force: bool = False) -> Path:
@@ -74,9 +60,7 @@ class Origin:
             self.proc.kill()
 
 
-# ---------------------------------------------------------------------------
-# Adaptadores por cliente
-# ---------------------------------------------------------------------------
+# Client adapters
 
 
 class Adapter:
@@ -110,7 +94,7 @@ def _native_library_name() -> str:
 
 
 def _damned_lib_default() -> None:
-    """Usa la librería del repo si el usuario no exportó DAMNED_LIB."""
+    """Use the repo library when DAMNED_LIB is not set."""
     if not os.environ.get("DAMNED_LIB"):
         lib = REPO_ROOT / "dist" / _native_library_name()
         if lib.exists():
@@ -153,7 +137,6 @@ class DamnedAdapter(Adapter):
 
 class CurlCffiAdapter(Adapter):
     name = "curl_cffi"
-    # curl_cffi no tiene chrome_155: chrome152 es su Chrome más reciente.
     _TARGETS = {
         "chrome_152": "chrome152",
         "chrome_155": "chrome152",
@@ -266,9 +249,7 @@ ADAPTERS: dict[str, type[Adapter]] = {
 }
 
 
-# ---------------------------------------------------------------------------
-# Escenarios
-# ---------------------------------------------------------------------------
+# Scenarios
 
 
 @dataclass
@@ -294,14 +275,14 @@ SCENARIOS: list[Scenario] = [
 
 
 def _stats(origin: Origin, reset: bool = False) -> dict:
-    """Lee los contadores del origen (peticiones y conexiones aceptadas)."""
+    """Read origin counters (requests and accepted connections)."""
     suffix = "?reset=1" if reset else ""
     with urllib.request.urlopen(origin.http + "/stats" + suffix, timeout=5) as resp:
         return json.loads(resp.read())
 
 
 def _conn_reuse(origin: Origin, before: dict, requests: int) -> float:
-    """Conexiones nuevas por petición; descuenta la propia llamada a /stats."""
+    """New connections per request, excluding the /stats call itself."""
     after = _stats(origin)
     connections = max(0, after["connections"] - before.get("connections", 0) - 1)
     served = max(1, after["requests"] - before.get("requests", 0) - 1)
@@ -427,9 +408,7 @@ def measure_cold_start(adapter_cls: type[Adapter], origin: Origin, runs: int = 5
     return statistics.median(times)
 
 
-# ---------------------------------------------------------------------------
-# Informe
-# ---------------------------------------------------------------------------
+# Report
 
 
 def render_markdown(results: dict) -> str:

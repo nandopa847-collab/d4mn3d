@@ -1,11 +1,7 @@
-"""ctypes bindings for the native ``libdamned`` ABI.
+"""ctypes bindings for the native libdamned ABI.
 
-Only the functions declared in ``CONTRACTS.md`` §2 are used.  Functions
-returning ``char*`` are declared as ``c_void_p`` so the pointer can be handed
-back to ``damned_free_string`` (declaring ``c_char_p`` would make ctypes copy the
-bytes and lose the pointer, leaking the string).  ``damned_last_error`` is the one
-exception, as requested by the contract update: it is read directly as
-``c_char_p``.
+Functions returning allocated strings use c_void_p so the pointer can be
+passed back to damned_free_string().
 """
 
 from __future__ import annotations
@@ -24,11 +20,7 @@ from .exceptions import DamnedError, error_from_payload, parse_error
 __all__ = ["load_library", "get_lib", "LibError", "_Lib", "library_path"]
 
 def _library_basename() -> str:
-    """Nombre del artefacto nativo en la plataforma actual.
-
-    El puente se compila como c-shared, así que Go produce un .so en Linux, un
-    .dylib en macOS y un .dll en Windows.
-    """
+    """Native library filename for this platform."""
 
     if sys.platform == "darwin":
         return "libdamned.dylib"
@@ -50,12 +42,7 @@ _LATIN1 = "latin-1"
 
 
 def _decode_meta(buf: bytes, start: int, end: int) -> Dict[str, Any]:
-    """Parse the binary response metadata written by damned_response_meta.
-
-    Header names and values travel as raw bytes (HTTP/1 header fields are
-    latin-1); the strings the engine generated itself (URL, protocol, TLS info)
-    are UTF-8.
-    """
+    """Decode the binary metadata from damned_response_meta()."""
 
     if end > len(buf) or end - start < 5:
         raise DamnedError("damned_response_meta returned invalid metadata")
@@ -111,7 +98,7 @@ _lib_path: Optional[str] = None
 
 
 class LibError(DamnedError):
-    """The native library could not be loaded."""
+    """Native library could not be loaded."""
 
 
 def _repo_root() -> Path:
@@ -252,15 +239,7 @@ def _configure(lib: ctypes.CDLL) -> None:
 
 
 def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.CDLL:
-    """Load and configure the native engine.
-
-    Search order: explicit *path*, ``$DAMNED_LIB``, ``<repo>/dist``,
-    ``damned/_lib``, then every directory in the platform's loader path
-    (``$LD_LIBRARY_PATH``/``$DYLD_LIBRARY_PATH``/``$PATH``).
-
-    The file is ``libdamned.so`` on Linux, ``libdamned.dylib`` on macOS and
-    ``damned.dll`` on Windows.
-    """
+    """Load the native library and bind its symbols."""
 
     global _lib_path
 
@@ -276,15 +255,11 @@ def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.
         if not candidate.is_file():
             continue
         try:
-            # Windows resolves a DLL's own dependencies next to it, but only
-            # for directories registered with the process.
             if os.name == "nt" and hasattr(os, "add_dll_directory"):
                 try:
                     os.add_dll_directory(str(candidate.parent))
                 except OSError:  # pragma: no cover - directory already gone
                     pass
-            # RTLD_GLOBAL lets a future second native library share symbols;
-            # Windows has no such flag and ignores the mode.
             mode = getattr(ctypes, "RTLD_GLOBAL", 0)
             try:
                 lib = ctypes.CDLL(str(candidate), mode=mode)
@@ -306,9 +281,7 @@ def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.
     raise LibError(_load_error_message(tried, errors))
 
 
-# One read buffer per thread: allocating (and zeroing) 64 KiB for every
-# response_read is surprisingly expensive on slow CPUs, and the bytes are
-# copied out anyway.  A thread-local keeps concurrent sessions independent.
+# Thread-local read buffer.
 _read_buffers = threading.local()
 
 
@@ -321,7 +294,7 @@ def _read_buffer(size: int) -> ctypes.Array:
 
 
 def _cstr(lib: ctypes.CDLL, pointer: Optional[int]) -> str:
-    """Copy a ``char*`` returned by the ABI and free it."""
+    """Decode an allocated C string and free it."""
     if not pointer:
         return ""
     try:
@@ -332,14 +305,14 @@ def _cstr(lib: ctypes.CDLL, pointer: Optional[int]) -> str:
 
 
 def _has_error(text: str) -> bool:
-    """True when a native error string actually carries kind or message."""
+
 
     payload = parse_error(text)
     return bool(payload.kind.strip() or payload.msg.strip())
 
 
 class _Lib:
-    """High-level wrapper around the raw ctypes functions."""
+    """Wrapper around the loaded ctypes functions."""
 
     def __init__(self, path: Optional[Union[os.PathLike[str], str]] = None) -> None:
         self.cdll = load_library(path)
@@ -350,7 +323,7 @@ class _Lib:
         return _cstr(self.cdll, self.cdll.damned_version())
 
     def last_error(self) -> str:
-        """Return ``damned_last_error()`` (JSON string, "" when there is none)."""
+        """Return damned_last_error() (JSON string, "" when none)."""
 
         return _cstr(self.cdll, self.cdll.damned_last_error())
 
@@ -476,13 +449,9 @@ class _Lib:
         return parsed if isinstance(parsed, dict) else {}
 
     def response_meta(self, handle: int) -> Tuple[Dict[str, Any], bytes]:
-        """Return metadata and, when it fit, the whole body in one call.
+        """Return metadata and any inline body in one native call.
 
-        The native side packs ``[u64 meta_len][meta][body]`` into a single
-        allocation, so a small response needs one ctypes crossing instead of
-        five metadata calls plus a read.  ``meta`` is a compact binary blob (see
-        ``responseMeta`` in ``bridge/response.go``); parsing it costs a fraction
-        of a JSON decode.
+        The payload is [u64 meta_len][meta][body].
         """
 
         total = ctypes.c_longlong(0)
@@ -516,8 +485,6 @@ class _Lib:
             raise error_from_payload(message)
         if read == 0:
             return b""
-        # Copy only the bytes actually read; buffer.raw would copy the whole
-        # 64 KiB window for a 15-byte body.
         return ctypes.string_at(buffer, read)
 
     def response_error(self, handle: int) -> str:
@@ -529,7 +496,7 @@ class _Lib:
 
 
 def get_lib() -> _Lib:
-    """Return the process-wide :class:`_Lib` singleton (lazy load)."""
+    """Return the process-wide _Lib instance."""
 
     global _lib_singleton
     if _lib_singleton is None:
@@ -538,6 +505,6 @@ def get_lib() -> _Lib:
 
 
 def library_path() -> Optional[str]:
-    """Path of the loaded library, or ``None`` if it has not been loaded."""
+    """Path of the loaded library, or None."""
 
     return _lib_path

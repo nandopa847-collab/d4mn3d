@@ -1,26 +1,10 @@
 #!/usr/bin/env python3
-"""Genera y compara el baseline de fingerprint de un perfil de damned.
+"""Generate or compare a profile's fingerprint baseline from peet.ws.
 
-Ejemplos:
+    python scripts/fingerprint_report.py --profile chrome_155 --out tests/baselines/chrome_155.json
+    python scripts/fingerprint_report.py --profile chrome_155 --compare tests/baselines/chrome_155.json
 
-    # Generar/regenerar un baseline
-    python scripts/fingerprint_report.py --profile chrome_155 \
-        --out tests/baselines/chrome_155.json
-
-    # Ver si el perfil actual sigue coincidiendo con el baseline guardado
-    python scripts/fingerprint_report.py --profile chrome_155 \
-        --compare tests/baselines/chrome_155.json
-
-    # Otro endpoint compatible con el formato de peet.ws
-    python scripts/fingerprint_report.py --profile firefox_148 \
-        --url https://tls.peet.ws/api/all --timeout 20
-
-Salida: tabla legible por stdout y, con ``--out``, un JSON normalizado.
-
-Códigos de salida:
-    0  todo OK (o baseline generado)
-    1  hay DIFF en algún campo crítico al comparar
-    2  falta damned, fallo de red o respuesta con formato inesperado
+Exit codes: 0 ok, 1 critical diff, 2 unavailable/network error.
 """
 
 from __future__ import annotations
@@ -29,7 +13,6 @@ import argparse
 import sys
 from pathlib import Path
 
-# Permite `python scripts/fingerprint_report.py` desde cualquier directorio.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fingerprint_core as core  # noqa: E402

@@ -1,13 +1,7 @@
 name: Wheel
 
-# Reusable workflow: builds one wheel per supported platform and uploads each
-# as an artifact. It does NOT publish; release.yml calls it and publishes the
-# artifacts after every platform succeeded.
-#
-# Platforms:
-#   Linux   x86_64 (manylinux_2_28) and aarch64 (manylinux_2_28)
-#   macOS   x86_64 and arm64 (minimum 11.0)
-#   Windows x86_64 (mingw-w64 runtime DLLs bundled next to damned.dll)
+# Reusable: builds and smoke-tests one wheel per platform as an artifact.
+# release.yml calls it and publishes once every platform succeeds.
 
 on:
   workflow_call:
@@ -41,9 +35,7 @@ jobs:
         with:
           fetch-depth: 0 # git describe --tags para la versión embebida
 
-      # The container runs as root while checkout files may belong to another
-      # uid: git refuses to read the repository unless it is marked safe, and
-      # both `git describe` (version) and Go's VCS stamping need it.
+      # The container runs as root; git needs the checkout marked safe.
       - name: Trust the checkout directory
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
@@ -64,8 +56,7 @@ jobs:
           set -euo pipefail
           PY=/opt/python/cp312-cp312/bin/python
           go_version="$(sed -n 's/^go //p' go.mod)"
-          # Use the image's Python, not curl: the manylinux image does not
-          # promise curl. Three attempts for transient download failures.
+          # The image's Python instead of curl (which the image may lack).
           "$PY" - "$go_version" "$GOARCH_TARGET" <<'PY'
           import sys, time, urllib.request
           version, arch = sys.argv[1], sys.argv[2]
@@ -166,9 +157,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # cgo on Windows needs a gcc (mingw-w64); Go cannot use MSVC for c-shared.
-      # The chocolatey package's install path is versioned, so locate gcc
-      # instead of hardcoding it.
+      # cgo needs gcc (mingw-w64); locate it instead of hardcoding choco's path.
       - name: Install mingw-w64
         if: runner.os == 'Windows'
         shell: bash
@@ -209,8 +198,7 @@ jobs:
           fi
           python scripts/build.py
 
-      # Go's c-shared DLL links against the mingw runtime, which Windows does
-      # not ship: it has to travel inside the wheel, next to damned.dll.
+      # Ship the mingw runtime next to damned.dll (Windows does not have it).
       - name: Bundle mingw runtime (Windows)
         if: runner.os == 'Windows'
         shell: bash

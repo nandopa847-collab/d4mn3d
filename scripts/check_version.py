@@ -1,14 +1,7 @@
 #!/usr/bin/env python3
-"""Comprueba que la versión está en un solo sitio (y que el tag coincide).
+"""Check that pyproject.toml, __version__ and an optional tag agree.
 
-``python/pyproject.toml`` y ``python/damned/__init__.py`` declaran la versión dos
-veces; si se desincronizan, PyPI publica una versión y ``damned.__version__``
-dice otra.  CI y el workflow de release llaman a este script antes de compilar.
-
-Uso::
-
-    python scripts/check_version.py          # pyproject == __init__
-    python scripts/check_version.py v0.1.0   # además, tag == versión
+Usage: python scripts/check_version.py [v0.1.0]
 """
 
 from __future__ import annotations
@@ -28,8 +21,6 @@ def die(message: str) -> None:
 
 
 def pyproject_version() -> str:
-    # Parse with a regex instead of tomllib so the script runs on Python 3.9,
-    # where tomllib does not exist yet.
     text = PYPROJECT.read_text()
     project = re.search(r"^\[project\](.*?)(?=^\[|\Z)", text, re.MULTILINE | re.DOTALL)
     if project is None:

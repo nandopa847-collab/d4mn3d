@@ -46,9 +46,7 @@ func (r masqueTestRequest) header(name string) string {
 	return ""
 }
 
-// masqueTestProxy is a minimal RFC 9298 proxy: HTTP/2 (h2c or TLS) + extended
-// CONNECT + capsule protocol, forwarding datagrams to the target address in
-// the request path.  A non-zero status makes it refuse the tunnel.
+// masqueTestProxy is a minimal RFC 9298 HTTP/2 proxy for tests.
 type masqueTestProxy struct {
 	t       *testing.T
 	ln      net.Listener
@@ -149,8 +147,7 @@ func (p *masqueTestProxy) handle(conn net.Conn) {
 		return
 	}
 	if string(peek) != http2.ClientPreface {
-		// The HTTP/2/1.1 fallback reaches the same listener with a plain
-		// HTTP/1.1 CONNECT tunnel.
+		// The HTTP/2/1.1 fallback reaches the same listener via HTTP/1.1 CONNECT.
 		p.handleConnect(conn, br)
 		return
 	}
@@ -167,8 +164,7 @@ func (p *masqueTestProxy) handle(conn net.Conn) {
 		return f()
 	}
 
-	// RFC 9220: a client may only use extended CONNECT once the server
-	// advertises the setting.
+	// Extended CONNECT requires the peer's SETTINGS_ENABLE_CONNECT_PROTOCOL.
 	if err := write(func() error {
 		return fr.WriteSettings(http2.Setting{ID: http2.SettingEnableConnectProtocol, Val: 1})
 	}); err != nil {
@@ -265,8 +261,7 @@ func (p *masqueTestProxy) handle(conn net.Conn) {
 			}); err != nil {
 				return
 			}
-			// Keep both windows open: the client's QUIC handshake easily
-			// exceeds the 64 KiB default.
+			// Keep both windows open; the handshake exceeds the 64 KiB default.
 			_ = write(func() error { return fr.WriteWindowUpdate(0, 1<<20) })
 			_ = write(func() error { return fr.WriteWindowUpdate(stream, 1<<20) })
 

@@ -17,9 +17,6 @@ import (
 )
 
 // responseHandle wraps a core.Response for the C ABI.
-//
-// The body is read through a mutex because the ABI hands out a raw pointer and
-// nothing stops a caller from reading from two threads.
 type responseHandle struct {
 	mu sync.Mutex
 
@@ -33,19 +30,15 @@ type responseHandle struct {
 	// knownSize is core.Response.Size: body length after decompression, or -1.
 	knownSize int64
 
-	// prefetch is set when the caller did not ask for streaming: small bodies
-	// can then travel with the metadata and skip the read round trips.
+	// prefetch lets small bodies travel with the metadata.
 	prefetch bool
 
-	// pendingErr keeps a read error that came together with data, so the next
-	// call reports it instead of losing it.
+	// pendingErr stores a read error that came with data.
 	pendingErr error
 	readErr    string
 	closed     bool
 
-	// cleanup releases the request's cancellation registration and keeps its
-	// context alive until the response body is closed. It is set by
-	// damned_request when a cancel_id is present.
+	// cleanup releases the request's cancellation registration.
 	cleanup func()
 }
 
@@ -85,8 +78,7 @@ func (h *responseHandle) errText() string {
 	return h.readErr
 }
 
-// read copies up to len(dst) bytes into dst.
-// Returns >0 bytes, 0 on EOF and -1 on error.
+// read copies up to len(dst) bytes; returns bytes, 0 on EOF, -1 on error.
 func (h *responseHandle) read(dst []byte) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -143,7 +135,7 @@ func (h *responseHandle) close() {
 	}
 }
 
-// damned_response_status returns the HTTP status code (0 for an invalid handle).
+// damned_response_status returns the HTTP status code.
 //
 //export damned_response_status
 func damned_response_status(r unsafe.Pointer) (status C.int) {
@@ -161,8 +153,7 @@ func damned_response_status(r unsafe.Pointer) (status C.int) {
 	return C.int(h.status)
 }
 
-// damned_response_headers returns the headers as JSON: [["name","value"], ...] in
-// wire order, duplicates preserved. Never NULL.
+// damned_response_headers returns headers as JSON [[name, value], ...].
 //
 //export damned_response_headers
 func damned_response_headers(r unsafe.Pointer) (out *C.char) {
@@ -216,8 +207,7 @@ func damned_response_proto(r unsafe.Pointer) (out *C.char) {
 	return toCString(h.proto)
 }
 
-// damned_response_conn returns the ConnInfo JSON (tls_version, cipher_suite, alpn,
-// server_name, ja3). Never NULL.
+// damned_response_conn returns connection info JSON.
 //
 //export damned_response_conn
 func damned_response_conn(r unsafe.Pointer) (out *C.char) {
@@ -239,24 +229,10 @@ func damned_response_conn(r unsafe.Pointer) (out *C.char) {
 	return C.CString(string(b))
 }
 
-// responseMeta is the metadata damned_response_meta returns next to the body
-// prefix. It travels as a compact binary blob instead of JSON: a small response
-// then costs one ctypes crossing and no encode/decode on either side.
-//
-// Layout (little endian):
-//
-//	u8  flags        bit0: whole body included, bit1: error present
-//	i32 status
-//	u32 header count, then per header: u32 name len, name, u32 value len, value
-//	u32 url len, url
-//	u32 proto len, proto
-//	u32 tls version len, tls version
-//	u32 cipher suite len, cipher suite
-//	u32 alpn len, alpn
-//	u32 server name len, server name
-//	u32 ja3 len, ja3
-//	u32 profile len, profile
-//	[u32 error len, error]   (only when flags bit1 is set)
+// responseMeta is the binary metadata returned by damned_response_meta.
+// Layout (little endian): u8 flags, i32 status, u32 n + n*(name, value),
+// then length-prefixed url, proto, tlsVersion, cipherSuite, alpn, serverName, ja3,
+// profile, and an optional error string.
 type responseMeta struct {
 	Status  int
 	Headers [][2]string
@@ -311,18 +287,10 @@ func (m *responseMeta) appendBinary(dst []byte) []byte {
 	return dst
 }
 
-// metaPrefixCap is how much body damned_response_meta will hand back with the
-// metadata. It only reads bodies whose Content-Length is known and fits, so a
-// streaming/SSE response is never blocked waiting for more bytes.
+// metaPrefixCap is how much body damned_response_meta returns inline.
 const metaPrefixCap = 64 << 10
 
-// damned_response_meta returns status, headers, final URL, protocol, connection
-// info and (when the whole body fits) the body itself, in one allocation:
-//
-//	[8 bytes little-endian meta length][meta][body]
-//
-// *total receives the buffer length; free it with damned_free_string.
-// Returns NULL on an invalid handle or allocation failure.
+// damned_response_meta returns [u64 metaLen][meta][body] in one allocation.
 //
 //export damned_response_meta
 func damned_response_meta(r unsafe.Pointer, total *C.longlong) (out *C.char) {
@@ -396,14 +364,7 @@ func damned_response_meta(r unsafe.Pointer, total *C.longlong) (out *C.char) {
 	return (*C.char)(raw)
 }
 
-// damned_response_read reads up to cap bytes into buf.
-//
-//	>0 bytes read
-//	 0 EOF
-//	-1 error
-//
-// With buf == NULL && cap == 0 it returns core.Response.Size (body size after
-// decompression) or -1 when the core does not know it.
+// damned_response_read reads up to cap bytes into buf (>0, 0 EOF, -1 error).
 //
 //export damned_response_read
 func damned_response_read(r unsafe.Pointer, buf *C.char, capacity C.longlong) (n C.longlong) {
@@ -448,7 +409,7 @@ func damned_response_read(r unsafe.Pointer, buf *C.char, capacity C.longlong) (n
 	return C.longlong(h.read(dst))
 }
 
-// damned_response_error returns the last read error ("" if none). Never NULL.
+// damned_response_error returns the last read error, or "".
 //
 //export damned_response_error
 func damned_response_error(r unsafe.Pointer) (out *C.char) {
@@ -469,7 +430,7 @@ func damned_response_error(r unsafe.Pointer) (out *C.char) {
 	return toCString(msg)
 }
 
-// damned_response_close closes the body and releases the handle (idempotent).
+// damned_response_close closes the body and releases the handle.
 //
 //export damned_response_close
 func damned_response_close(r unsafe.Pointer) {

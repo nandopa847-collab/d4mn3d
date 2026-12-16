@@ -1,9 +1,4 @@
-"""Regresiones del empaquetado: la etiqueta de plataforma debe ser honesta.
-
-Las ruedas llevan un binario nativo por plataforma.  En macOS el intérprete
-universal2 hacía que las ruedas x86_64 y arm64 se llamaran ambas
-``macosx_11_0_universal2`` aunque cada ``.dylib`` fuera de una arquitectura.
-"""
+"""Packaging regression tests: wheel tags must match the bundled library."""
 
 from __future__ import annotations
 

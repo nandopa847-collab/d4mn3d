@@ -1,22 +1,4 @@
-"""Cookie jar with browser (RFC 6265bis / Chromium) semantics.
-
-``curl_cffi`` and ``primp`` delegate cookies to libcurl's cookie engine, which
-has surprising corners: a value containing characters it dislikes can make it
-drop a cookie, ``__Host-``/``__Secure-`` prefixes are not enforced, the default
-path and public-suffix rules are incomplete, and its ordering is not the one a
-browser uses.  damned keeps cookies in Python with the rules a real browser
-applies, so what goes on the wire is what Chrome would send:
-
-- full ``Set-Cookie`` parser (quoted values, ``=`` inside values, one cookie per
-  header even when the server sends several, any RFC 6265 date format);
-- host-only vs domain cookies, default path, path matching, ``Secure``,
-  ``Expires``/``Max-Age`` (deletion included), ``HttpOnly``, ``SameSite``;
-- rejection of cookies whose ``Domain`` is a public suffix (bundled Public
-  Suffix List), or that try to cross host boundaries;
-- replacement keeps the original creation time; the ``Cookie`` header is sorted
-  by longest path first and then creation time, exactly like Chromium;
-- per-domain and global limits with least-recently-used eviction.
-"""
+"""Browser-style cookie jar (RFC 6265bis) with a bundled public suffix list."""
 
 from __future__ import annotations
 
@@ -40,7 +22,6 @@ __all__ = [
     "registrable_domain",
 ]
 
-# RFC 2616 token separators: not allowed in a cookie name.
 _SEPARATORS = re.compile(r'[\x00-\x20\x7f()<>@,;:\\"/\[\]?={}]')
 _YEAR_RE = re.compile(r"^(\d{2,4})(?:\D.*)?$")
 _DAY_RE = re.compile(r"^(\d{1,2})(?:\D.*)?$")
@@ -52,18 +33,16 @@ _MONTHS = (
 )
 _MAX_AGE_RE = re.compile(r"^-?\d+$")
 
-#: Hosts treated as a secure context even over plain HTTP (like Chromium).
+#: Hosts treated as a secure context over plain HTTP.
 _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _MAX_COOKIES = 3000
 _MAX_COOKIES_PER_DOMAIN = 180
 
 
-# ---------------------------------------------------------------------------
 # dates (RFC 6265 §5.1.1)
-# ---------------------------------------------------------------------------
 def parse_cookie_date(value: str) -> Optional[float]:
-    """Parse any cookie date a browser accepts into a UTC timestamp."""
+    """Parse a cookie date into a UTC timestamp."""
 
     if not value:
         return None
@@ -112,9 +91,7 @@ def parse_cookie_date(value: str) -> Optional[float]:
     return parsed.timestamp()
 
 
-# ---------------------------------------------------------------------------
 # public suffix list
-# ---------------------------------------------------------------------------
 class _PublicSuffixList:
     _instance: Optional["_PublicSuffixList"] = None
     _lock = threading.Lock()
@@ -137,7 +114,7 @@ class _PublicSuffixList:
                     else:
                         self.rules.add(line.lower())
         except OSError:
-            # No data file: fall back to "a one-label domain is a suffix".
+            # Without the data file, treat one-label domains as suffixes.
             pass
 
     @classmethod
@@ -180,11 +157,7 @@ def _ascii_domain(domain: str) -> str:
 
 
 def registrable_domain(host: str) -> str:
-    """Return the eTLD+1 ("site") for ``host``, using the bundled PSL.
-
-    IPs and single-label hosts are returned as-is.  Used for ``SameSite`` /
-    ``Sec-Fetch-Site`` decisions, which are site-scoped, not origin-scoped.
-    """
+    """Return the registrable domain (eTLD+1) for a host."""
 
     host = _ascii_domain((host or "").strip(".").lower())
     if not host or "." not in host or _is_ip(host):
@@ -201,9 +174,7 @@ def registrable_domain(host: str) -> str:
     return ".".join(labels[-(suffix_len + 1):])
 
 
-# ---------------------------------------------------------------------------
 # Set-Cookie parsing
-# ---------------------------------------------------------------------------
 @dataclass
 class ParsedSetCookie:
     name: str
@@ -219,7 +190,7 @@ class ParsedSetCookie:
 
 
 def parse_set_cookie(header_value: str) -> Optional[ParsedSetCookie]:
-    """Parse one ``Set-Cookie`` header value the way browsers do."""
+    """Parse a Set-Cookie header value."""
 
     if not header_value:
         return None
@@ -275,9 +246,7 @@ def parse_set_cookie(header_value: str) -> Optional[ParsedSetCookie]:
     return parsed
 
 
-# ---------------------------------------------------------------------------
 # URL helpers
-# ---------------------------------------------------------------------------
 def _url_parts(url: str) -> Tuple[str, str, str]:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
@@ -326,18 +295,9 @@ def _path_matches(request_path: str, cookie_path: str) -> bool:
     return len(request_path) > len(cookie_path) and request_path[len(cookie_path)] == "/"
 
 
-# ---------------------------------------------------------------------------
 # CookieJar
-# ---------------------------------------------------------------------------
 class CookieJar:
-    """Browser-like cookie jar, thread-safe and dict-like.
-
-    A cookie with ``domain=""`` (only possible through :meth:`set`, never
-    through ``Set-Cookie``) is sent to every host; useful for solver hooks.
-    Passing ``domain=".example.com"`` to :meth:`set` creates a domain cookie
-    that also matches subdomains, while ``domain="example.com"`` is host-only,
-    like ``http.cookiejar`` and ``curl_cffi``.
-    """
+    """Thread-safe cookie jar with dict-like access."""
 
     def __init__(
         self,
@@ -376,7 +336,7 @@ class CookieJar:
 
     def _store(self, record: Dict[str, Any], existing: Optional[Dict[str, Any]]) -> None:
         if existing is not None:
-            # RFC 6265 §5.3 step 11: keep the creation time on replacement.
+            # Keep the original creation time on replacement (RFC 6265 5.3).
             record["seq"] = existing["seq"]
             record["created"] = existing["created"]
             self._cookies[self._cookies.index(existing)] = record
@@ -407,10 +367,7 @@ class CookieJar:
 
     # -- ingestion ----------------------------------------------------
     def set_from_set_cookie(self, header_value: str, request_url: str) -> bool:
-        """Apply one ``Set-Cookie`` header received from ``request_url``.
-
-        Returns ``True`` if the cookie was accepted (stored or deleted).
-        """
+        """Apply a Set-Cookie header from request_url; True if accepted."""
 
         parsed = parse_set_cookie(header_value)
         if parsed is None:
@@ -431,7 +388,7 @@ class CookieJar:
 
         secure_context = _is_secure_context(scheme, host)
 
-        # Prefixes (RFC 6265bis §4.1.3) — a real browser rejects these.
+        # Cookie name prefixes (RFC 6265bis 4.1.3).
         if parsed.name.startswith("__Secure-") or parsed.name.startswith("__Host-"):
             if not parsed.secure or not secure_context:
                 return False
@@ -439,7 +396,7 @@ class CookieJar:
             if parsed.domain is not None or parsed.path != "/":
                 return False
 
-        # A Secure cookie cannot be created from an insecure origin.
+        # Secure cookies require a secure origin.
         if parsed.secure and not secure_context:
             return False
 
@@ -514,7 +471,7 @@ class CookieJar:
                 if cookie["secure"] and not secure_context:
                     continue
                 matches.append(cookie)
-            # Chromium: longer path first, then oldest creation time.
+            # Longer path first, then creation order.
             matches.sort(key=lambda c: (-len(c["path"]), c["seq"]))
             for cookie in matches:
                 cookie["last_access"] = self._tick()
@@ -536,11 +493,7 @@ class CookieJar:
         same_site: Optional[str] = None,
         host_only: Optional[bool] = None,
     ) -> None:
-        """Store a cookie programmatically.
-
-        ``domain="example.com"`` is host-only; ``domain=".example.com"`` also
-        matches subdomains; an empty domain sends the cookie everywhere.
-        """
+        """Store a cookie; a leading dot on domain makes it valid for subdomains."""
 
         name = str(name)
         if not name or _SEPARATORS.search(name):
@@ -679,20 +632,14 @@ class CookieJar:
         return self.get_dict()
 
     def to_list(self) -> List[Dict[str, Any]]:
-        """Copies of every stored cookie (name, value, domain, path, flags)."""
+        """Return copies of all stored cookie records."""
 
         with self._lock:
             return [dict(cookie) for cookie in self._cookies]
 
-    # -- persistence (Netscape cookies.txt, curl/curl_cffi compatible) --
+    # -- persistence (Netscape cookies.txt) ----------------------------
     def save(self, path: Any) -> None:
-        """Write the jar in Netscape ``cookies.txt`` format.
-
-        The layout matches curl/curl_cffi: a header, then tab-separated
-        ``domain, include_subdomains, path, secure, expires, name, value``
-        rows.  ``HttpOnly`` cookies use the conventional ``#HttpOnly_`` domain
-        prefix so the flag survives a round trip.
-        """
+        """Write the jar in Netscape cookies.txt format."""
 
         now = time.time()
         with self._lock:
@@ -710,8 +657,7 @@ class CookieJar:
             for cookie in records:
                 domain = cookie["domain"]
                 if not domain:
-                    # Session-wide cookies have no Netscape representation;
-                    # keep them under a wildcard host so they still round trip.
+                    # Session-wide cookies have no host column value.
                     domain_text = ""
                 else:
                     domain_text = domain if cookie["host_only"] else "." + domain
@@ -737,11 +683,7 @@ class CookieJar:
         target.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     def load(self, path: Any, *, replace: bool = False) -> int:
-        """Load cookies from a Netscape ``cookies.txt`` file; return the count.
-
-        Expired rows are ignored.  With ``replace=True`` the current jar is
-        cleared first (only when the file could be read).
-        """
+        """Load cookies from a Netscape cookies.txt file; return the count."""
 
         target = Path(os.fspath(path))
         raw = target.read_text(encoding="utf-8", errors="replace")

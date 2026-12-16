@@ -1,17 +1,4 @@
-"""Núcleo compartido de verificación de fingerprints contra tls.peet.ws.
-
-Sin dependencias externas (solo stdlib). La normalización, comparación e
-impresión viven en ``damned.diagnose`` (paquete Python) para que
-``Session.diagnose()`` y los scripts usen exactamente el mismo código; este
-módulo solo añade el acceso al paquete, la petición a peet.ws y utilidades de
-JSON.
-
-Lo usan:
-
-  * ``scripts/fingerprint_report.py``  (genera y compara baselines)
-  * ``scripts/cloudflare_check.py``    (prueba endpoints con challenge)
-  * ``tests/test_fingerprint.py``      (pytest, marcado ``network``)
-"""
+"""Shared helpers for the fingerprint scripts (fetch peet.ws, import damned)."""
 
 from __future__ import annotations
 
@@ -21,8 +8,6 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Permite usar el repo sin instalar: añade <repo>/python a sys.path antes de
-# importar el paquete.
 _PKG_DIR = REPO_ROOT / "python"
 if (_PKG_DIR / "damned").is_dir() and str(_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(_PKG_DIR))
@@ -51,36 +36,20 @@ PEET_ALL_URL = DEFAULT_DIAGNOSE_URL
 
 
 def _ensure_repo_python_path() -> None:
-    """Permite usar el repo sin instalar: añade ``<repo>/python`` a sys.path."""
     pkg_dir = REPO_ROOT / "python"
     if (pkg_dir / "damned").is_dir() and str(pkg_dir) not in sys.path:
         sys.path.insert(0, str(pkg_dir))
 
 
 class TlsforgeUnavailable(RuntimeError):
-    """El paquete ``damned`` (o su ``libdamned.so``) no se puede importar."""
-
-
-# ---------------------------------------------------------------------------
-# Import del paquete damned
-# ---------------------------------------------------------------------------
-
-def _ensure_repo_python_path() -> None:
-    """Permite usar el repo sin instalar: añade ``<repo>/python`` a sys.path."""
-    pkg_dir = REPO_ROOT / "python"
-    if (pkg_dir / "damned").is_dir() and str(pkg_dir) not in sys.path:
-        sys.path.insert(0, str(pkg_dir))
+    """damned or its native library cannot be imported."""
 
 
 def import_damned(required: bool = True):
-    """Devuelve el módulo ``damned`` o lanza ``TlsforgeUnavailable``.
-
-    No imprime nada: el mensaje con instrucciones lo da cada CLI, así los tests
-    pueden saltar limpiamente con ``pytest.importorskip``.
-    """
+    """Import and return damned, or raise TlsforgeUnavailable."""
     _ensure_repo_python_path()
     try:
-        import damned  # noqa: WPS433 (import perezoso a propósito)
+        import damned  # noqa: WPS433
     except Exception as exc:  # ImportError o error al cargar el .so
         if required:
             raise TlsforgeUnavailable(str(exc)) from exc
@@ -89,7 +58,7 @@ def import_damned(required: bool = True):
 
 
 def damned_hint() -> str:
-    """Texto de ayuda común cuando falta el paquete o la librería."""
+    """Install/build instructions shown when damned is unavailable."""
     return (
         "damned no está listo para usarse (falta el paquete o la libreria nativa).\n"
         "  1) compila la libreria:  ./scripts/build.sh\n"
@@ -113,10 +82,6 @@ def looks_like_missing_library(message: str) -> bool:
             "no such file or directory",
         )
     )
-
-# ---------------------------------------------------------------------------
-# HTTP: obtener la respuesta de peet.ws con damned
-# ---------------------------------------------------------------------------
 
 def _response_json(response):
     method = getattr(response, "json", None)
@@ -146,18 +111,13 @@ def response_text(response, limit: int | None = None) -> str:
 
 
 def fetch_peet(profile: str, url: str = PEET_ALL_URL, timeout: float = 30.0):
-    """Pide ``url`` con el perfil dado y devuelve ``(status_code, payload)``.
-
-    Lanza ``TlsforgeUnavailable`` si el paquete no está; cualquier error de red
-    se propaga tal cual para que el llamador decida.
-    """
+    """Fetch url with a profile and return (status_code, payload)."""
     damned = import_damned()
     session = None
     try:
         try:
             session = damned.Session(impersonate=profile, timeout=timeout)
         except TypeError:
-            # Firmas antiguas sin timeout.
             session = damned.Session(impersonate=profile)
         response = session.get(url)
         status = getattr(response, "status_code", None)

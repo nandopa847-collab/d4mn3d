@@ -1,25 +1,7 @@
 #!/usr/bin/env python3
-"""Fingerprint benchmark: how close is each client to the real browser?
+"""Compare each client's tls.peet.ws fingerprint against real browser baselines.
 
-Every client fetches ``https://tls.peet.ws/api/all`` and the response is
-normalized and compared, field by field, against the baseline of the *real
-browser* shipped in ``python/damned/_data/baselines`` (captured from real
-Chrome/Firefox/Safari).  The comparison uses the same code as
-``Session.diagnose()``, so ``damned`` cannot grade itself with a private rule
-set.
-
-Only targets with a baseline are included; a client that lacks that exact
-version is mapped to its closest one and the mapping is printed in the row.
-
-Examples::
-
-    python benchmarks/fingerprint.py
-    python benchmarks/fingerprint.py --json benchmarks/results/fp.json
-    python benchmarks/fingerprint.py --no-cloudflare --save-raw /tmp/peet
-
-The ``https://nowsecure.nl`` check is the practical counterpart: a fingerprint
-that matches but gets a Cloudflare challenge is useless.  It runs by default
-and can be disabled with ``--no-cloudflare``.
+    python benchmarks/fingerprint.py [--json out.json] [--no-cloudflare]
 """
 
 from __future__ import annotations
@@ -45,8 +27,6 @@ PEET_URL = "https://tls.peet.ws/api/all"
 CLOUDFLARE_URL = "https://nowsecure.nl/"
 BASELINES = REPO_ROOT / "python" / "damned" / "_data" / "baselines"
 
-# peetprint normaliza el orden de extensiones (Chrome lo permuta en cada
-# conexión), así que es el campo estable para decidir paridad TLS.
 FIELDS = [
     ("tls.peetprint_hash", "peetprint", "critical"),
     ("tls.ja4", "ja4", "critical"),
@@ -61,8 +41,6 @@ FIELDS = [
     ("http2.header_order", "header_order", "info"),
 ]
 
-# (clase de adaptador, perfil de baseline).  El adaptador traduce el perfil a
-# su propio nombre nativo (curl_cffi chrome152, primp chrome_155, ...).
 CASES: list[tuple[type, str]] = [
     (DamnedAdapter, "chrome_155"),
     (DamnedAdapter, "chrome_152"),
@@ -145,8 +123,7 @@ def measure_case(adapter_cls, profile: str, raw_dir: Path | None) -> dict:
     for row in rows:
         if row["status"] in ("OK", "SKIP"):
             continue
-        # Chrome permuta sus extensiones en cada conexión: un ja3_hash distinto
-        # no es un fallo si el peetprint (estable) coincide.
+        # Chromium randomizes extension order; JA3 varies between connections.
         if row["path"] == "tls.ja3_hash" and _chromium(profile) and row["status"] == "DIFF":
             row["status"] = "PERM"
             row["detail"] = "orden de extensiones permutado (estable en peetprint)"

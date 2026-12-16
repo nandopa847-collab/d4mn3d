@@ -1,8 +1,4 @@
-"""Tests locales del servidor de eco (sin red y sin damned).
-
-Valida que ``tests/servers/echo_server.py`` devuelve método, path, query,
-cabeceras **en orden** y cuerpo, usando solo ``urllib`` y sockets.
-"""
+"""Tests for the local echo test server."""
 
 from __future__ import annotations
 
@@ -58,7 +54,7 @@ def test_headers_arrive_in_order(echo_url):
     payload = _get_json(echo_url + "/orden", headers=headers)
     names = [name.lower() for name in payload["header_names"]]
 
-    # Nuestras cabeceras llegan todas y conservan el orden de inserción.
+    # Headers arrive intact and in insertion order.
     assert "host" in names
     positions = [names.index(name) for name in ("x-alpha", "x-beta", "x-gamma")]
     assert positions == sorted(positions)

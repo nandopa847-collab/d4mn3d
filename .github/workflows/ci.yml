@@ -72,9 +72,7 @@ jobs:
       - name: Build and smoke-test the wheel
         run: ./scripts/check_wheel.sh
 
-  # Manual run only: builds every wheel (Linux x86_64/aarch64, macOS
-  # x86_64/arm64, Windows x86_64) without publishing. Run this before tagging a
-  # release to prove the non-Linux toolchains still work.
+  # Manual run: builds every wheel without publishing.
   wheels:
     name: Wheels (todas las plataformas)
     if: github.event_name == 'workflow_dispatch'

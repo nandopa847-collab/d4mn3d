@@ -1,22 +1,8 @@
 #!/usr/bin/env python3
-"""Comprueba si los perfiles de damned pasan challenges de Cloudflare.
+"""Check how damned profiles behave against public Cloudflare challenge endpoints.
 
-Prueba una lista de endpoints públicos con cada perfil y resume, por
-perfil/endpoint: status HTTP, tiempo, veredicto heurístico (PASSED / CHALLENGE /
-BLOCKED / REDIRECT / HTTP n / ERROR) y una nota con el marcador detectado.
-
-Ejemplos:
-
-    python scripts/cloudflare_check.py
-    python scripts/cloudflare_check.py --profiles chrome_133,firefox_148
-    python scripts/cloudflare_check.py --timeout 10 --json /tmp/cf.json
-
-Sin dependencias externas. Si falta ``damned`` sale con código 2 y un mensaje
-claro (sin traceback).
-
-Nota: ``https://nowsecure.nl`` es el endpoint de referencia (200 sin "Just a
-moment" = challenge pasado). Los demos (nopecha, scrapingcourse) muestran el
-widget a propósito: ahí ``CHALLENGE`` es lo normal, no un fallo.
+Usage: python scripts/cloudflare_check.py [--profiles a,b] [--json out.json]
+Exit code 2 if damned is unavailable.
 """
 
 from __future__ import annotations
@@ -73,7 +59,6 @@ PROFILES = [
     "okhttp_android_11",
 ]
 
-# Marcadores de interstitial / JS challenge de Cloudflare (minúsculas).
 CHALLENGE_MARKERS = [
     "just a moment",
     "checking your browser",
@@ -88,7 +73,6 @@ CHALLENGE_MARKERS = [
     "verify you are human",
 ]
 
-# Marcadores de bloqueo activo (WAF, 1020, rate limit).
 BLOCK_MARKERS = [
     "sorry, you have been blocked",
     "access denied",
@@ -179,7 +163,6 @@ def _new_session(damned, profile: str, timeout: float):
     try:
         return damned.Session(impersonate=profile, timeout=timeout)
     except TypeError:
-        # Firmas antiguas: sin timeout.
         return damned.Session(impersonate=profile)
 
 
@@ -229,8 +212,6 @@ def run_profile(
     delay: float,
     max_chars: int,
 ) -> list[dict]:
-    # Si esto falla (perfil inexistente, .so ausente) lo maneja main(): un
-    # unico aviso claro en vez de una fila ERROR por endpoint.
     session = _new_session(damned, profile, timeout)
 
     results = []
@@ -390,7 +371,6 @@ def main(argv=None) -> int:
             return 2
         print("resultados guardados en %s" % args.json)
 
-    # 0 si se ejecuto al menos un perfil (aunque haya challenges, que es normal).
     return 0
 
 

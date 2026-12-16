@@ -1,4 +1,4 @@
-"""Synchronous :class:`Session` and the per-session cookie jar."""
+"""Synchronous HTTP session."""
 
 from __future__ import annotations
 
@@ -34,15 +34,8 @@ __all__ = ["Session", "CookieJar"]
 _HeaderPairs = List[Tuple[str, str]]
 
 
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
 def _headers_to_pairs(headers: Any) -> _HeaderPairs:
-    """Normalize a dict / list of pairs to an ordered list of pairs.
-
-    Python dicts keep insertion order, which is exactly what the fingerprint
-    needs.  Never sort and never deduplicate.
-    """
+    """Convert headers to an ordered list of pairs without sorting."""
 
     if headers is None:
         return []
@@ -91,7 +84,6 @@ def _apply_params(url: str, params: Any) -> str:
     try:
         parts = urlsplit(url)
     except ValueError:
-        # Let the native layer report invalid_url.
         return url
     combined = "&".join(part for part in (parts.query, query) if part)
     return urlunsplit((parts.scheme, parts.netloc, parts.path, combined, parts.fragment))
@@ -101,7 +93,7 @@ _REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 
 def _url_origin(url: str) -> str:
-    """``scheme://host[:port]`` with default ports omitted; "" if invalid."""
+    """Return scheme://host[:port] without default ports, or ""."""
 
     try:
         parts = urlsplit(url)
@@ -121,7 +113,7 @@ def _url_origin(url: str) -> str:
 
 
 def _url_authority(url: str) -> str:
-    """``host[:port]`` with default ports omitted (the HTTP Host authority)."""
+    """Return host[:port] without the default port."""
 
     try:
         parts = urlsplit(url)
@@ -158,7 +150,7 @@ def _fetch_site(from_url: str, to_url: str) -> str:
 
 
 def _referer_for(current_url: str, next_url: str) -> str:
-    """Referer a browser sends under the default strict-origin-when-cross-origin policy."""
+    """Referer value under strict-origin-when-cross-origin."""
 
     try:
         parts = urlsplit(current_url)
@@ -196,7 +188,7 @@ def _drop_headers(pairs: _HeaderPairs, *names: str) -> _HeaderPairs:
 
 
 def _profile_uses_fetch_headers(profile: str) -> bool:
-    """Whether the profile's default headers include Sec-Fetch-* navigation fields."""
+    """True if the profile's defaults include Sec-Fetch-* headers."""
 
     key = str(profile or "").strip().lower().replace("-", "_")
     families = ("chrome", "firefox", "safari", "opera", "brave", "edge")
@@ -234,9 +226,6 @@ def _clean_disposition(value: str) -> str:
     return str(value).replace('"', "%22").replace("\r", "").replace("\n", "")
 
 
-# ---------------------------------------------------------------------------
-# streaming uploads
-# ---------------------------------------------------------------------------
 _UPLOAD_CHUNK = 64 * 1024
 
 
@@ -244,19 +233,13 @@ class _FileSegment:
     __slots__ = ("source", "start", "remaining")
 
     def __init__(self, source: Any, start: Optional[int], remaining: Optional[int]) -> None:
-        # remaining is kept for inspection/tests; reads stop at EOF.
         self.source = source
         self.start = start
         self.remaining = remaining
 
 
 class _StreamBody:
-    """Multipart/raw body streamed in chunks through a native upload pipe.
-
-    ``segments`` holds literal bytes and ``_FileSegment`` objects. File-like
-    sources are never read into memory: the producer thread reads at most
-    ``_UPLOAD_CHUNK`` bytes at a time and blocks when the transport is slow.
-    """
+    """Body sent in chunks through a native upload pipe."""
 
     def __init__(
         self,
@@ -299,7 +282,7 @@ class _StreamBody:
 
 
 class _UploadRun:
-    """One producer-thread attempt for a :class:`_StreamBody`."""
+    """Runs one _StreamBody upload in a producer thread."""
 
     def __init__(self, lib: Any, handle: int, body: _StreamBody) -> None:
         self._lib = lib
@@ -346,18 +329,11 @@ class _UploadRun:
     def finish(self, timeout: float = 5.0) -> None:
         self._thread.join(timeout)
         if self._thread.is_alive():
-            # The transport stopped reading (early response/error): close the
-            # writer to unblock the producer thread.
             self.abort()
             self._thread.join(1.0)
 
 class _CancelScope:
-    """Cancellation token shared by one user request and its native hops.
-
-    A native request registers its session handle under a fresh ``cancel_id``.
-    Cancelling the scope calls ``damned_request_cancel`` for every active hop, so
-    an in-flight request (including a blocking body read) is aborted at once.
-    """
+    """Tracks active native requests of one call and cancels them."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -402,7 +378,7 @@ def _body_replayable(body: Any) -> bool:
 def _split_timeout(
     value: Any, default_connect: Any
 ) -> Tuple[Any, Any]:
-    """Return ``(read_timeout, connect_timeout)`` from a number or pair."""
+    """Split a timeout number or (connect, read) pair."""
 
     if isinstance(value, (tuple, list)):
         if len(value) != 2:
@@ -414,7 +390,7 @@ def _split_timeout(
 
 
 def _inspect_upload_source(source: Any) -> Tuple[Optional[int], Optional[int], bool]:
-    """Return (start_offset, remaining_bytes, seekable) for a file-like source."""
+    """Return (start_offset, remaining_bytes, seekable) for a file."""
 
     start: Optional[int] = None
     remaining: Optional[int] = None
@@ -630,11 +606,8 @@ def _scheme_proxy(mapping: Any, url: str) -> Optional[Any]:
     return None
 
 
-# ---------------------------------------------------------------------------
-# session
-# ---------------------------------------------------------------------------
 class Session:
-    """Synchronous HTTP session with browser impersonation."""
+    """HTTP session with browser fingerprint impersonation."""
 
     def __init__(
         self,
@@ -691,8 +664,7 @@ class Session:
 
         self._lib: _Lib = get_lib()
 
-        # Session headers are merged per request in Python so mutating
-        # ``session.headers`` (or deleting a key) takes effect immediately.
+        # Unknown kwargs are passed through to the native bridge.
         config_proxy = proxy if isinstance(proxy, str) else ""
         config: Dict[str, Any] = {
             "profile": self.impersonate,
@@ -711,8 +683,6 @@ class Session:
             ),
             "disable_default_headers": not default_headers,
         }
-        # Forward-compatible: unknown kwargs are sent to the bridge, which
-        # ignores fields it does not know.
         config.update(kwargs)
 
         self._base_config = dict(config)
@@ -720,7 +690,7 @@ class Session:
 
     # -- proxies ------------------------------------------------------
     def _rotate_proxy(self, value: Any) -> str:
-        """Resolve one proxy from a string or a round-robin sequence."""
+        """Resolve a proxy from a string or round-robin sequence."""
 
         if isinstance(value, (list, tuple)):
             choices = [str(item) for item in value if item]
@@ -779,17 +749,7 @@ class Session:
         _cancel_scope: Optional[_CancelScope] = None,
         **kwargs: Any,
     ) -> Response:
-        """Perform one request, following redirects and clearing challenges.
-
-        Redirects are followed here (not in the native layer) so that
-        ``response.history`` and ``response.elapsed`` are accurate and every hop
-        updates the cookie jar.
-
-        When the server answers with a Cloudflare/Akamai/... interstitial and a
-        ``solver`` is configured, the solver gets the challenge, its cookies
-        (and optional headers) are installed, and the request is retried
-        **once**.  Without a solver, the challenge is returned untouched.
-        """
+        """Perform a request, following redirects and handling challenges."""
 
         if self._closed or self._handle is None:
             raise DamnedError("session is closed")
@@ -837,7 +797,6 @@ class Session:
         if retry_delay is None:
             retry_delay = self.retry_delay
         backoff = 0.0 if retry_delay is None else max(0.0, float(retry_delay))
-        # Pick one proxy for the whole chain when the caller passed a pool.
         if proxy is not None and not isinstance(proxy, str):
             proxy = self._rotate_proxy(proxy)
 
@@ -895,7 +854,6 @@ class Session:
                     if attempt >= retry_count or not _body_replayable(body):
                         raise
                 except DamnedTimeout:
-                    # Retrying a non-idempotent request could duplicate it.
                     if (
                         not idempotent
                         or attempt >= retry_count
@@ -978,8 +936,6 @@ class Session:
         if any(name.lower().startswith("sec-fetch-") for name, _ in headers):
             browser_headers = True
 
-        # A session-level proxy pool rotates once per request, keeping the
-        # same exit IP across the redirect chain.
         fixed_proxy = proxy
         if fixed_proxy is None and proxies is None and self.proxies is None and self.proxy is not None:
             fixed_proxy = self._rotate_proxy(self.proxy)
@@ -1028,7 +984,6 @@ class Session:
                     f"exceeded {max_redirects} redirects", url=current_url
                 )
 
-            # Keep the hop readable through `.history`, then follow it.
             if response._handle is not None:
                 response._content = response._read_all()
             elif response._content is None:
@@ -1049,9 +1004,7 @@ class Session:
             hop_omit: List[str] = []
 
             if cross_origin:
-                # Never forward credentials or a hand-written Cookie header to
-                # another origin; jar cookies are recomputed for the new host
-                # and per-request cookies only belong to the original origin.
+                # Drop credentials and Cookie headers on cross-origin redirects.
                 current_headers = _drop_headers(
                     current_headers,
                     "authorization",
@@ -1084,9 +1037,6 @@ class Session:
                     )
 
             if browser_headers:
-                # A browser recomputes these on every hop: the previous default
-                # "sec-fetch-site: none" or "sec-fetch-user: ?1" would be a
-                # fingerprint mismatch.
                 current_headers = _set_header(
                     current_headers,
                     "sec-fetch-site",
@@ -1114,12 +1064,10 @@ class Session:
         host = (urlsplit(challenge.url).hostname or "").lower()
         if not host:
             return
-        # Cookies from a challenge are meant for the whole site: use the
-        # registrable-ish suffix so the retry also matches on redirects.
+        # Store challenge cookies for the site (also valid on subdomains).
         parts = host.split(".")
         domain = ".".join(parts[-2:]) if len(parts) >= 2 else host
         for name, value in solution.cookies.items():
-            # Leading dot = domain cookie, valid for the site and subdomains.
             self.cookies.set(name, value, domain="." + domain, path="/", host_only=False)
 
     def _request_once(
@@ -1149,9 +1097,6 @@ class Session:
         omit = [str(name).lower() for name in (omit_headers or ())]
         omit_set = set(omit)
 
-        # Merge live session headers underneath the per-request headers.
-        # Per-request values win; omitted session headers (e.g. credentials
-        # after a cross-origin redirect) are not re-added.
         session_pairs = _headers_to_pairs(self.headers)
         request_names = {name.lower() for name, _ in pairs}
         merged = [
@@ -1164,7 +1109,6 @@ class Session:
             jar_pairs = self.cookies.pairs_for(url)
             extra_pairs = list(cookies_extra or ())
             if jar_pairs or extra_pairs:
-                # Per-request cookies override jar cookies with the same name.
                 overridden = {name for name, _ in extra_pairs}
                 cookie_pairs = [
                     (name, value)
@@ -1188,20 +1132,16 @@ class Session:
                 if connect_timeout is None
                 else connect_timeout
             ),
-            # Redirects are followed in Python so `.history` is accurate.
             "allow_redirects": False,
             "max_redirects": 0,
             "proxy": proxy if proxy is not None else "",
             "http_version": _normalize_http_version(
                 http_version or self.http_version
             ),
-            # The bridge prefetches small bodies when stream is false, which
-            # turns a small response into a single ABI crossing.
             "stream": bool(stream),
         }
         if omit:
             payload["omit_headers"] = omit
-        # Forward-compatible: unknown per-request kwargs go to the bridge.
         payload.update(kwargs)
 
         native_handle = self._handle_for(impersonate)
@@ -1241,13 +1181,8 @@ class Session:
 
             handle = self._lib.request(native_handle, payload)
             if upload_handle is not None:
-                # The native response owns the upload handle from here on and
-                # releases it when the response closes.
                 upload_handed_off = True
             if run is not None:
-                # Normally the upload finished before the response headers;
-                # on an early response the native side already closed the
-                # read end, which unblocks the producer.
                 run.finish(1.0)
 
             meta, prefix = self._lib.response_meta(handle)
@@ -1272,8 +1207,6 @@ class Session:
                 on_close = lambda: scope_ref.unregister(cancel_ref)
 
             if body_done:
-                # The whole body came with the metadata: the native handle can
-                # go now, and no cancellation registration is left to release.
                 self._lib.response_close(handle)
                 handle = None
                 response = Response(
@@ -1356,17 +1289,7 @@ class Session:
         headers: Any = None,
         baseline: Optional[dict] = None,
     ) -> Diagnosis:
-        """Measure this client's fingerprint and compare it with a baseline.
-
-        Fetches ``url`` (default ``https://tls.peet.ws/api/all``) with the
-        session's profile — or ``profile`` when given — normalizes the response
-        and compares it field by field with the bundled baseline for that
-        profile.  ``baseline`` can override the bundled JSON document.
-
-        Returns a :class:`~damned.diagnose.Diagnosis` whose ``.ok`` is True
-        when every critical field matches, whose ``__str__`` renders a table,
-        and whose ``.to_dict()`` is JSON-serializable.
-        """
+        """Fetch a fingerprint echo and compare it with the profile baseline."""
 
         target_profile = profile or self.impersonate
         response = self.get(
@@ -1396,7 +1319,7 @@ class Session:
         )
 
     def _handle_for(self, profile: Optional[str]) -> int:
-        """Native handle for ``profile`` (cached), or the session's own handle."""
+        """Native handle for a profile, or the session handle."""
 
         if not profile or str(profile).strip().lower() == self.impersonate.strip().lower():
             if self._handle is None:
@@ -1413,12 +1336,12 @@ class Session:
         return handle
 
     def save_cookies(self, path: Any) -> None:
-        """Persist the session's cookie jar as Netscape ``cookies.txt``."""
+        """Write cookies to a Netscape cookies.txt file."""
 
         self.cookies.save(path)
 
     def load_cookies(self, path: Any, *, replace: bool = False) -> int:
-        """Load cookies from a Netscape ``cookies.txt``; return how many."""
+        """Load cookies from a Netscape cookies.txt file."""
 
         return self.cookies.load(path, replace=replace)
 

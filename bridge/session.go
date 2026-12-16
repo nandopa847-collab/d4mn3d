@@ -15,9 +15,7 @@ import (
 	"damned/core"
 )
 
-// sessionHandle wraps a core.Session plus the bits the ABI needs.
-//
-// core.Session.Do is documented as safe for concurrent use.
+// sessionHandle wraps a core.Session for the C ABI.
 type sessionHandle struct {
 	id   string
 	sess *core.Session
@@ -48,9 +46,7 @@ func (h *sessionHandle) error() string {
 	return h.lastErr
 }
 
-// beginCancel registers a cancel id and returns the request context plus a
-// cleanup that removes it. If damned_request_cancel already arrived for this id,
-// the returned context is cancelled immediately.
+// beginCancel registers a cancel id and returns its context and cleanup.
 func (h *sessionHandle) beginCancel(id string) (context.Context, func()) {
 	if id == "" {
 		return context.Background(), func() {}
@@ -110,9 +106,7 @@ func (h *sessionHandle) cancelAll() {
 	}
 }
 
-// damned_session_new parses the session config JSON (CONTRACTS.md §4), builds a
-// core.Session and returns its opaque handle. NULL on any failure; the reason
-// is available through damned_last_error (there is no session to ask).
+// damned_session_new parses the config JSON and returns a session handle.
 //
 //export damned_session_new
 func damned_session_new(configJSON *C.char) (out unsafe.Pointer) {
@@ -201,9 +195,7 @@ func damned_session_id(s unsafe.Pointer) (out *C.char) {
 	return toCString(h.id)
 }
 
-// damned_request performs a blocking request (one in flight per calling thread;
-// core.Session.Do is the synchronization point) and returns a response handle.
-// NULL on error, with the reason left in damned_session_error(s).
+// damned_request performs a blocking request and returns a response handle.
 //
 //export damned_request
 func damned_request(s unsafe.Pointer, requestJSON *C.char) (out unsafe.Pointer) {
@@ -250,11 +242,8 @@ func damned_request(s unsafe.Pointer, requestJSON *C.char) (out unsafe.Pointer) 
 	ctx, cancelCleanup := h.beginCancel(req.CancelID)
 	var cleanups []func()
 	if upload != nil {
-		// The upload reader must stay open until the transport is done with
-		// the request body. Closing it here when the response headers arrive
-		// races with a still-finishing request write (the transport needs to
-		// read EOF from the pipe) and aborts the connection. Ownership is
-		// transferred to the response handle instead.
+		// The upload reader must stay open until the transport finishes the body;
+		// its ownership is transferred to the response handle.
 		cleanups = append(cleanups, upload.closeReader)
 	}
 	if cancelCleanup != nil {
@@ -289,22 +278,19 @@ func damned_request(s unsafe.Pointer, requestJSON *C.char) (out unsafe.Pointer) 
 	}
 
 	rh := newResponseHandle(resp, !req.Stream)
-	// Keep the cancel_id registered and the upload reader open while the
-	// body is still being read. Closing the response releases both.
+	// Keep cancel_id and the upload reader until the response is closed.
 	rh.cleanup = runCleanups
 	transferred = true
 	return registerHandle(rh)
 }
 
-// requestJSON is the wire payload of damned_request. BodyUpload is an opaque
-// damned_upload_new handle id; it is never part of core.Request.
+// requestJSON is the wire payload of damned_request.
 type bridgeRequestJSON struct {
 	core.Request
 	BodyUpload string `json:"body_upload"`
 }
 
-// damned_request_cancel cancels an in-flight request by its cancel_id. If the
-// request has not registered yet, the cancellation is remembered briefly.
+// damned_request_cancel cancels an in-flight request by cancel_id.
 //
 //export damned_request_cancel
 func damned_request_cancel(s unsafe.Pointer, cancelID *C.char) {

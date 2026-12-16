@@ -15,17 +15,7 @@ import (
 )
 
 // h2Tunnel is a minimal HTTP/2 client for one extended CONNECT stream
-// (RFC 8441/RFC 9220) carrying an RFC 9298 CONNECT-UDP tunnel.
-//
-// It exists because Go's net/http client validates request header names
-// before the HTTP/2 layer can treat ":protocol" as a pseudo-header, so the
-// standard transport cannot be asked for an extended CONNECT.  The frame
-// handling here is deliberately small: one stream, no multiplexing.
-//
-// Flow control: the receive side advertises a 1 MiB stream window and
-// replenishes it as datagrams are queued; the send side waits on the peer's
-// connection and stream windows, so a slow proxy applies backpressure instead
-// of buffering without bound.
+// (RFC 8441/9220) carrying an RFC 9298 CONNECT-UDP tunnel.
 
 const (
 	h2RecvWindow      = 1 << 20
@@ -105,8 +95,7 @@ func (t *h2Tunnel) fail(err error) {
 	})
 }
 
-// Close ends the stream cleanly (so the proxy can release the target socket)
-// and closes the proxy connection.
+// Close ends the stream and closes the proxy connection.
 func (t *h2Tunnel) Close() error {
 	select {
 	case <-t.closed:
@@ -125,9 +114,7 @@ func (t *h2Tunnel) writeFrame(f func() error) error {
 	return f()
 }
 
-// handshake sends the client preface, waits for the proxy's SETTINGS and
-// opens the CONNECT-UDP stream.  A refusal is reported as Error{proxy} and a
-// timeout as Error{timeout}.
+// handshake sends the preface, waits for SETTINGS and opens the CONNECT stream.
 func (t *h2Tunnel) handshake(ctx context.Context, fields []hpack.HeaderField) error {
 	if err := t.writeFrame(func() error {
 		if _, err := t.conn.Write([]byte(http2.ClientPreface)); err != nil {
@@ -136,8 +123,7 @@ func (t *h2Tunnel) handshake(ctx context.Context, fields []hpack.HeaderField) er
 		if err := t.fr.WriteSettings(http2.Setting{ID: http2.SettingInitialWindowSize, Val: h2RecvWindow}); err != nil {
 			return err
 		}
-		// The connection-level window starts at 64 KiB; open it to match the
-		// stream window so a burst of datagrams is not stalled.
+		// Open the connection window to match the 1 MiB stream window.
 		return t.fr.WriteWindowUpdate(0, h2RecvWindow-h2DefaultWindow)
 	}); err != nil {
 		t.fail(err)
@@ -146,8 +132,7 @@ func (t *h2Tunnel) handshake(ctx context.Context, fields []hpack.HeaderField) er
 
 	go t.readLoop()
 
-	// Wait for the server's first SETTINGS (the HTTP/2 server preface) so its
-	// frame size and window limits apply before the request is written.
+	// Wait for the server's initial SETTINGS before writing.
 	select {
 	case <-t.settingsCh:
 	case <-t.closed:
@@ -185,8 +170,7 @@ func (t *h2Tunnel) handshake(ctx context.Context, fields []hpack.HeaderField) er
 		t.opened.Store(true)
 		return nil
 	case <-t.closed:
-		// A refusal can arrive with END_STREAM, which closes the tunnel right
-		// after the status is queued; prefer the status when it is there.
+		// Prefer a refusal status if END_STREAM arrives with it.
 		select {
 		case status := <-t.statusCh:
 			if status != stdhttp.StatusOK {
@@ -203,8 +187,7 @@ func (t *h2Tunnel) handshake(ctx context.Context, fields []hpack.HeaderField) er
 	}
 }
 
-// wrappedErr reports a handshake failure as a proxy, timeout or cancelled
-// Error.
+// wrappedErr classifies a handshake failure as proxy, timeout or cancelled.
 func (t *h2Tunnel) wrappedErr() error {
 	err := t.err()
 	if err == nil {
@@ -284,8 +267,7 @@ func (t *h2Tunnel) readLoop() {
 				case <-t.closed:
 					return
 				}
-				// The payload is queued, so grant the window back now; the
-				// queue bounds how far the peer may run ahead.
+				// Grant the window back once the payload is queued.
 				if err := t.writeWindowUpdate(uint32(len(data))); err != nil {
 					t.fail(err)
 					return
@@ -354,8 +336,7 @@ func (t *h2Tunnel) addWindow(stream uint32, incr int64) {
 	t.fcMu.Unlock()
 }
 
-// Write sends capsule bytes as DATA frames, respecting the peer's flow
-// control windows.  It blocks while the peer's window is exhausted.
+// Write sends capsule bytes as DATA frames respecting flow control.
 func (t *h2Tunnel) Write(p []byte) (int, error) {
 	written := 0
 	for len(p) > 0 {
@@ -422,9 +403,7 @@ func (t *h2Tunnel) readErrOrEOF() error {
 	return net.ErrClosed
 }
 
-// connectUDPFields lists the extended CONNECT pseudo-headers plus the
-// capsule-protocol indicator (RFC 9297 §3).  Extra headers such as proxy
-// authorization go after the pseudo-headers, as HTTP/2 requires.
+// connectUDPFields returns the extended CONNECT pseudo-headers.
 func connectUDPFields(authority, scheme, path string, extra [][2]string) []hpack.HeaderField {
 	fields := make([]hpack.HeaderField, 0, 6+len(extra))
 	fields = append(fields,
@@ -455,8 +434,7 @@ func parseH2Status(v string) (int, error) {
 	return n, nil
 }
 
-// sliceWriter appends to a byte slice, so hpack can encode into a plain
-// buffer without pulling in bytes.Buffer.
+// sliceWriter appends to a byte slice.
 type sliceWriter struct{ b *[]byte }
 
 func (w *sliceWriter) Write(p []byte) (int, error) {

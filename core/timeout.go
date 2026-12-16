@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// connectTimeoutKey passes a per-request connect timeout down through the
-// net/http context without changing every transport signature.
+// connectTimeoutKey passes a per-request connect timeout via context.
 type connectTimeoutKey struct{}
 
 func withConnectTimeout(ctx context.Context, d time.Duration) context.Context {
@@ -34,15 +33,7 @@ const (
 	phaseBody
 )
 
-// requestControl coordinates the response-header deadline and body idle
-// timeout with explicit cancellation. The timer callback and the headers-read
-// path synchronize on mu so a timer that fires right after headers arrive
-// cannot cancel the response body.
-//
-// The header deadline is an inactivity deadline: uploading a large streaming
-// body touches lastActivity on every read, so a long but progressing upload is
-// not aborted as long as the peer keeps reading. Once the body is sent, the
-// deadline measures how long we wait for the response headers.
+// requestControl coordinates response-header and body-idle deadlines with cancellation.
 type requestControl struct {
 	mu           sync.Mutex
 	phase        int
@@ -85,8 +76,7 @@ func (c *requestControl) onHeaderTimeout() {
 		c.mu.Unlock()
 		return
 	}
-	// If upload progress extended the inactivity deadline, schedule another
-	// wake-up for the remaining time instead of cancelling prematurely.
+	// Reschedule if upload progress extended the deadline.
 	if remaining := time.Until(c.lastActivity.Add(c.timeout)); remaining > time.Millisecond {
 		if c.timer != nil {
 			c.timer.Reset(remaining)
@@ -113,8 +103,7 @@ func (c *requestControl) timeoutError(msg string, cause error) *Error {
 	return &Error{Kind: "timeout", Msg: msg, Cause: cause}
 }
 
-// localError classifies an error from the request/body according to whether
-// our timeout or an explicit caller cancellation fired.
+// localError classifies request errors by timeout or cancellation.
 func (c *requestControl) localError(err error, rawURL string) error {
 	if err == nil {
 		return nil
@@ -142,8 +131,7 @@ func (c *requestControl) localError(err error, rawURL string) error {
 	return classify(err, rawURL)
 }
 
-// progressReader reports upload progress to the request control so a slow but
-// active upload does not hit the response-header inactivity deadline.
+// progressReader reports upload progress to the deadline tracker.
 type progressReader struct {
 	rc     io.ReadCloser
 	onRead func()
@@ -159,8 +147,7 @@ func (r *progressReader) Read(p []byte) (int, error) {
 
 func (r *progressReader) Close() error { return r.rc.Close() }
 
-// idleTimeoutBody applies the read timeout to every body read independently:
-// as long as chunks keep arriving within the deadline, a long download works.
+// idleTimeoutBody applies the read timeout to each body read.
 type idleTimeoutBody struct {
 	rc       io.ReadCloser
 	timeout  time.Duration

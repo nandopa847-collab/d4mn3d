@@ -1,13 +1,8 @@
-"""Challenge detection and the pluggable solver hook (F1.5).
+"""Challenge detection and the optional solver hook.
 
-`damned` speaks HTTP only: it can never run the JavaScript of a Cloudflare
-"Just a moment..." interstitial.  What it *can* do is notice that a challenge
-was served and hand it to whatever solver you already pay for (a captcha
-service, a headless browser elsewhere, a cookie you pasted by hand) and then
-retry the request once with the cookies that solver produced.
-
-The hook never fakes a challenge: if the solver returns nothing, the original
-challenge response is handed back untouched.
+The client does not run JavaScript. When a challenge page is detected it is
+passed to the solver, and the request is retried once with the returned
+cookies/headers. If the solver returns nothing the original response is kept.
 """
 
 from __future__ import annotations
@@ -24,7 +19,6 @@ __all__ = [
     "detect_challenge",
 ]
 
-# Markers that only appear on a vendor's interstitial, never on real content.
 _CHALLENGE_MARKERS: Dict[str, tuple] = {
     "cloudflare": (
         b"just a moment",
@@ -40,14 +34,12 @@ _CHALLENGE_MARKERS: Dict[str, tuple] = {
     "kasada": (b"kpsdk", b"kasada"),
 }
 
-# A challenge is served with these codes; 200 only counts when the body itself
-# is unmistakable, because plenty of normal 200 pages mention Cloudflare.
 _CHALLENGE_STATUSES = frozenset({403, 429, 503})
 
 
 @dataclass
 class Challenge:
-    """Everything a solver may need about the challenge it must clear."""
+    """Challenge response passed to a solver."""
 
     url: str
     status_code: int
@@ -65,7 +57,7 @@ class Challenge:
 
 @dataclass
 class Solution:
-    """What a solver hands back: cookies to install and headers to send."""
+    """Cookies and headers returned by a solver."""
 
     cookies: Dict[str, str] = field(default_factory=dict)
     headers: Dict[str, str] = field(default_factory=dict)
@@ -76,11 +68,7 @@ class Solution:
 
 @runtime_checkable
 class Solver(Protocol):
-    """An object (or callable) that can turn a :class:`Challenge` into a
-    :class:`Solution`.
-
-    A plain callable is also accepted: ``solver(challenge)``.
-    """
+    """Turns a :class:`Challenge` into a :class:`Solution`."""
 
     def solve(self, challenge: Challenge) -> Optional[Any]:  # pragma: no cover
         ...
@@ -114,11 +102,7 @@ def as_solver(value: Any) -> Optional[Solver]:
 
 
 def detect_challenge(response: Any) -> Optional[Challenge]:
-    """Return a :class:`Challenge` when `response` looks like an interstitial.
-
-    `response` is a :class:`damned.models.Response`; the body must already be
-    buffered, which the Session guarantees before calling this.
-    """
+    """Return a Challenge if the buffered response looks like a challenge page."""
 
     status = int(getattr(response, "status_code", 0))
     headers = getattr(response, "headers", None)
@@ -148,14 +132,7 @@ def detect_challenge(response: Any) -> Optional[Challenge]:
 
 
 def normalize_solution(raw: Any) -> Optional[Solution]:
-    """Accept the shapes people actually have on hand.
-
-    - ``Solution``                  → as-is
-    - ``{"cookies": {...}, "headers": {...}}``
-    - ``{name: value}``             → cookies
-    - ``"a=1; b=2"``                → Cookie header turned into cookies
-    - ``None`` / empty              → give up
-    """
+    """Convert solver output into a Solution (or None)."""
 
     if raw is None:
         return None

@@ -1,16 +1,8 @@
 package core
 
-// SOCKS5 UDP ASSOCIATE support for HTTP/3 (RFC 1928, CMD=0x03).
+// SOCKS5 UDP ASSOCIATE support for HTTP/3 (RFC 1928).
 //
-// Adapted from github.com/bogdanfinn/tls-client@v1.18.1/socks5_udp.go
-// (Copyright (c) 2023, Bogdan Finn; BSD-3-Clause).  The adaptation keeps only
-// the protocol pieces damned needs and wires them to the Session proxy URL.
-//
-// Not every SOCKS5 proxy implements UDP ASSOCIATE; many only support TCP
-// CONNECT.  When the proxy rejects the command, HTTP/3 is unavailable over
-// that proxy.  Callers must never fall back to sending UDP directly: the
-// damned router either retries the request over HTTP/2/HTTP/1.1 through the
-// same proxy's TCP CONNECT path, or fails in strict HTTP/3-only mode.
+// Adapted from github.com/bogdanfinn/tls-client (BSD-3-Clause).
 
 import (
 	"context"
@@ -120,9 +112,7 @@ func socks5UsernamePasswordAuth(conn net.Conn, auth *socks5Auth) error {
 	return nil
 }
 
-// socks5UDPAssociate performs the SOCKS5 UDP ASSOCIATE command (CMD=0x03).
-// It returns the TCP control connection (which must stay open for the lifetime
-// of the association) and the proxy's UDP relay address.
+// socks5UDPAssociate performs UDP ASSOCIATE and returns the control conn and relay.
 func socks5UDPAssociate(ctx context.Context, proxyAddr string, auth *socks5Auth, clientUDPAddr *net.UDPAddr) (controlConn net.Conn, relayAddr *net.UDPAddr, err error) {
 	d := &net.Dialer{Timeout: socks5ControlTimeout}
 	tcpConn, err := d.DialContext(ctx, "tcp", proxyAddr)
@@ -235,11 +225,10 @@ func socks5UDPAssociate(ctx context.Context, proxyAddr string, auth *socks5Auth,
 	return tcpConn, &net.UDPAddr{IP: bndIP, Port: int(bndPort)}, nil
 }
 
-// socks5PacketConn wraps a UDP socket behind a SOCKS5 UDP ASSOCIATE relay.
+// socks5PacketConn wraps a UDP socket behind a SOCKS5 relay.
 //
-// Do not add SyscallConn, ReadMsgUDP or WriteMsgUDP passthroughs to this type:
-// that would make it satisfy quic.OOBCapablePacketConn and quic-go would
-// bypass ReadFrom/WriteTo, leaking direct UDP packets outside the proxy.
+// Do not add SyscallConn or ReadMsgUDP/WriteMsgUDP passthroughs: that would
+// let quic-go bypass the proxy.
 type socks5PacketConn struct {
 	udpConn     *net.UDPConn
 	controlConn net.Conn
@@ -279,8 +268,7 @@ func (c *socks5PacketConn) ReadFrom(p []byte) (int, net.Addr, error) {
 		if err != nil {
 			return 0, nil, err
 		}
-		// Only accept datagrams from the relay IP; some proxies relay from a
-		// different port than the announced BND.PORT.
+		// Only accept datagrams from the relay IP (port may differ).
 		if srcAddr != nil && !srcAddr.IP.Equal(c.relayAddr.IP) {
 			continue
 		}

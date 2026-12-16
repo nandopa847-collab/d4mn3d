@@ -22,13 +22,7 @@ _HeaderInput = Union[
 
 
 class CaseInsensitiveHeaders:
-    """Ordered, case-insensitive, multi-value HTTP headers.
-
-    The original spelling and insertion order are preserved.  ``get_all``
-    returns every value for a name; ``[]`` and ``get`` join them with ``", "``
-    like a normal HTTP header line (except that ``set-cookie`` is still
-    available verbatim through :attr:`Response.raw_headers`).
-    """
+    """Ordered, case-insensitive HTTP headers that preserve repeated values."""
 
     def __init__(self, headers: _HeaderInput = None) -> None:
         self._items: List[Tuple[str, str]] = []
@@ -88,7 +82,7 @@ class CaseInsensitiveHeaders:
         return [value for _, value in self._items]
 
     def items(self) -> Iterator[Tuple[str, str]]:
-        """Yield every pair, including repeated header names."""
+        """Yield every (name, value) pair, including repeated names."""
 
         for pair in self._items:
             yield pair
@@ -118,9 +112,7 @@ _CHARSET_RE = re.compile(r"charset\s*=\s*[\"']?([^;\"'\s]+)", re.IGNORECASE)
 class Response:
     """HTTP response returned by :class:`Session`."""
 
-    #: Body read size for ``.content``: bigger chunks mean fewer ABI crossings
-    #: and fewer copies on large downloads (1 MiB measured ~50% faster than
-    #: 64 KiB) without holding a large buffer per response.
+    # Chunk size used when reading the body from the native side.
     _READ_SIZE = 1 << 20
 
     def __init__(
@@ -147,9 +139,9 @@ class Response:
         self.url = url or ""
         self.http_version = http_version or ""
         self.conn_info: Dict[str, Any] = dict(conn_info or {})
-        #: Responses followed before reaching this one (oldest first).
+        #: Previous responses in the redirect chain, oldest first.
         self.history: List["Response"] = list(history or [])
-        #: Wall-clock time spent on the whole chain.
+        #: Time spent on the whole request chain, in seconds.
         self.elapsed = elapsed
 
         self._lib = _lib
@@ -157,8 +149,7 @@ class Response:
         self._content: Optional[bytes] = content
         self._closed = _handle is None
         self._on_close = _on_close
-        # Bytes already read by the native metadata call (small bodies): the
-        # body reader continues after them instead of starting from zero.
+        # Bytes already returned inline by the metadata call.
         self._prefix: bytes = _prefix
 
     # -- body ---------------------------------------------------------
@@ -205,11 +196,7 @@ class Response:
 
     @property
     def cookies(self) -> Dict[str, str]:
-        """Cookies set by this response, as ``name -> value``.
-
-        Parsed with the same browser-grade parser the jar uses, so quoted
-        values, ``=`` inside values and several ``Set-Cookie`` headers all work.
-        """
+        """Cookies set by this response as a name -> value dict."""
 
         out: Dict[str, str] = {}
         for name, value in self.raw_headers:
@@ -221,7 +208,7 @@ class Response:
         return out
 
     def iter_lines(self, chunk_size: int = 8192) -> Iterator[bytes]:
-        """Yield the body line by line (without the trailing newline)."""
+        """Yield body lines without trailing newlines."""
 
         pending = b""
         for chunk in self.iter_content(chunk_size):
@@ -236,7 +223,7 @@ class Response:
             yield pending.rstrip(b"\r")
 
     def iter_content(self, chunk_size: int = 8192) -> Iterator[bytes]:
-        """Yield the body in chunks; closes the native reader at the end."""
+        """Yield the body in chunks and close the native reader at the end."""
 
         if chunk_size is None or int(chunk_size) <= 0:
             raise ValueError("chunk_size must be a positive integer")

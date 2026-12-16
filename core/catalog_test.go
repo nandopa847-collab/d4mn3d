@@ -12,9 +12,7 @@ import (
 	tls "github.com/bogdanfinn/utls"
 )
 
-// The expectations below come from real browser captures (curl_cffi 0.17 /
-// tls.peet.ws) and are shared with tests/baselines.  They build the actual
-// ClientHello with utls, so a bad cipher/extension/parameter fails offline.
+// Expectations from real browser captures; shared with tests/baselines.
 
 type wireHello struct {
 	legacyVersion uint16

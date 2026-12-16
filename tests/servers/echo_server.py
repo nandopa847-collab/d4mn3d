@@ -1,40 +1,5 @@
 #!/usr/bin/env python3
-"""Servidor HTTP de eco local, sin dependencias, para tests sin red.
-
-Devuelve un JSON con lo que recibió, incluyendo las cabeceras **en el orden en
-que llegaron** (``raw_items()`` conserva el orden de la petición), el cuerpo tal
-cual (texto + base64) y la versión HTTP.
-
-Uso como proceso:
-
-    python tests/servers/echo_server.py --port 8765
-    # -> {"listening": "http://127.0.0.1:8765"}
-    curl -s http://127.0.0.1:8765/hola?x=1 -H 'X-Alpha: 1' -d 'body'
-
-Uso desde pytest (puerto efímero):
-
-    import echo_server
-    server = echo_server.make_server(port=0)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    host, port = server.server_address[:2]
-
-Respuesta:
-
-    {
-      "method": "POST",
-      "path": "/hola?x=1",
-      "path_only": "/hola",
-      "query": "x=1",
-      "http_version": "HTTP/1.1",
-      "headers": [["Host", "127.0.0.1:8765"], ["X-Alpha", "1"], ...],
-      "header_names": ["Host", "X-Alpha", ...],
-      "body": "body",
-      "body_b64": "Ym9keQ==",
-      "body_len": 4,
-      "remote": "127.0.0.1:54321",
-      "server": "127.0.0.1:8765"
-    }
-"""
+"""Local echo HTTP server for tests. Returns the received request as JSON."""
 
 from __future__ import annotations
 
@@ -45,17 +10,16 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
-MAX_BODY = 10 * 1024 * 1024  # 10 MiB, suficiente para tests
+MAX_BODY = 10 * 1024 * 1024
 
 
 class EchoHandler(BaseHTTPRequestHandler):
-    """Handler que refleja la petición como JSON."""
+    """Echoes the request as JSON."""
 
     protocol_version = "HTTP/1.1"
     server_version = "damned-echo/1.0"
     sys_version = ""
 
-    # -- lectura del cuerpo -------------------------------------------------
 
     def _read_chunked(self) -> bytes:
         chunks = []
@@ -64,14 +28,14 @@ class EchoHandler(BaseHTTPRequestHandler):
             line = self.rfile.readline(65536).strip()
             if not line:
                 break
-            if b";" in line:  # extensión de chunk ("1a;foo=bar")
+            if b";" in line:  # chunk extension
                 line = line.split(b";", 1)[0]
             try:
                 size = int(line, 16)
             except ValueError:
                 break
             if size == 0:
-                # Consumir trailers hasta la línea vacía.
+                # Drain trailers until the blank line.
                 while True:
                     trailer = self.rfile.readline(65536)
                     if trailer in (b"\r\n", b"\n", b""):

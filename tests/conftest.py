@@ -1,10 +1,4 @@
-"""Configuración común de pytest para los tests de damned.
-
-- Deja importables ``echo_server`` (tests/servers) y ``fingerprint_core``
-  (scripts/) sin instalar nada.
-- Registra el marker ``network`` también aquí: así funciona aunque pytest no
-  encuentre ``tests/pytest.ini`` (p. ej. al invocar ``pytest`` desde la raíz).
-"""
+"""Shared pytest config: sys.path entries and the network marker."""
 
 import sys
 from pathlib import Path

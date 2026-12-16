@@ -9,8 +9,7 @@ import (
 	"strings"
 )
 
-// Error is the only error type that crosses the ABI. Kind drives the Python
-// exception class, so keep the vocabulary stable (CONTRACTS.md §1).
+// Error is the error type that crosses the ABI; Kind maps to Python exceptions.
 type Error struct {
 	Kind  string
 	Msg   string

@@ -33,8 +33,7 @@ type SessionConfig struct {
 	DisableHTTP2     bool        `json:"disable_http2"`
 	// DisableDefaultHeaders sends only what the caller asked for.
 	DisableDefaultHeaders bool `json:"disable_default_headers"`
-	// CACertFile is an optional PEM bundle used to verify servers instead of
-	// the system roots (like requests' verify="/path/to/ca.pem").
+	// CACertFile is an optional PEM bundle used instead of the system roots.
 	CACertFile string `json:"ca_cert"`
 }
 
@@ -53,14 +52,11 @@ type Request struct {
 	Stream           bool        `json:"stream"`
 	// CancelID lets the bridge cancel this request from another thread.
 	CancelID string `json:"cancel_id"`
-	// ContentLength is set when BodyStream is a streaming upload. Zero means
-	// the length is unknown and the transport sends it chunked.
+	// ContentLength is set for streaming uploads (0 means unknown length).
 	ContentLength int64 `json:"content_length"`
 	// BodyStream is an upload pipe installed by the bridge (never JSON).
 	BodyStream io.ReadCloser `json:"-"`
-	// OmitHeaders suppresses profile default headers for this request (for
-	// example sec-fetch-user after a redirect). User-supplied headers with the
-	// same name still win.
+	// OmitHeaders suppresses profile defaults for this request.
 	OmitHeaders []string `json:"omit_headers"`
 }
 
@@ -71,8 +67,7 @@ type ConnInfo struct {
 	ALPN        string `json:"alpn"`
 	ServerName  string `json:"server_name"`
 	JA3         string `json:"ja3"`
-	// Profile is the canonical upstream profile name that dialed the
-	// connection (e.g. "chrome_154" even when the user asked for "chrome").
+	// Profile is the canonical profile name that dialed the connection.
 	Profile string `json:"profile"`
 }
 
@@ -148,8 +143,7 @@ func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 			// The body was consumed by the H3 attempt and cannot be replayed.
 			return nil, err
 		}
-		// HTTP/3 was unavailable or failed before a response (for example a
-		// TCP-only proxy): fall back over the same proxy's TCP path to H2/H1.
+		// Fall back to the same proxy's TCP path if HTTP/3 fails early.
 		if s.h2 == nil {
 			return s.h1.RoundTrip(req)
 		}
@@ -175,8 +169,7 @@ func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 	if err == nil {
 		return resp, nil
 	}
-	// Server spoke HTTP/1.1 (or h2 failed before sending): retry on h1 only
-	// when the body can be replayed; a streaming upload may have been read.
+	// Retry on HTTP/1.1 only when the body can be replayed.
 	if req.Body != nil && req.GetBody == nil {
 		return nil, err
 	}
@@ -188,9 +181,7 @@ func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 	return s.h1.RoundTrip(req)
 }
 
-// roundTripH3 attempts the request over QUIC/HTTP/3.  It works on a shallow
-// copy of req with its own replayable body so a fallback to HTTP/2/1.1 keeps
-// the original request untouched.
+// roundTripH3 attempts the request over QUIC/HTTP/3.
 func (s *Session) roundTripH3(req *fhttp.Request) (*fhttp.Response, error) {
 	if s.h3 == nil {
 		if s.h3Err != nil {
@@ -206,9 +197,7 @@ func (s *Session) roundTripH3(req *fhttp.Request) (*fhttp.Response, error) {
 		hreq.Header = fhttp.Header{}
 	}
 	if _, ok := hreq.Header["User-Agent"]; !ok {
-		// The H3 request writer omits the header when its first value is
-		// empty; this avoids leaking "quic-go HTTP/3" when the caller asked
-		// for no default headers.
+		// Avoid leaking quic-go's default User-Agent.
 		hreq.Header["User-Agent"] = []string{""}
 	}
 	if req.Body != nil && req.GetBody != nil {
@@ -311,9 +300,7 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		return nil, err
 	}
 
-	// Cookies are owned by the Python layer: it parses Set-Cookie, applies the
-	// jar and sends a single Cookie header per request.  A second jar here
-	// would duplicate every cookie on the wire.
+	// Cookies are handled by the Python layer.
 	s.client = &fhttp.Client{
 		Transport:     &router{s: s, mode: s.mode},
 		CheckRedirect: s.checkRedirect(10),

@@ -15,10 +15,7 @@ import (
 	tls "github.com/bogdanfinn/utls"
 )
 
-// h3Dialer owns the per-connection QUIC transports and packet sockets created
-// for HTTP/3.  Each HTTP/3 connection gets its own quic.Transport so that a
-// profile with a zero-length source connection ID (Chromium) has a private
-// packet route and cannot collide with other hosts in the session.
+// h3Dialer owns per-connection QUIC transports and packet sockets.
 type h3Dialer struct {
 	s *Session
 
@@ -121,8 +118,7 @@ func listenUDPFor(ip net.IP) (*net.UDPConn, error) {
 	return net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified})
 }
 
-// dialSocks5UDP opens a UDP ASSOCIATE tunnel through the session's SOCKS5
-// proxy and returns the tunnel PacketConn plus the resolved target address.
+// dialSocks5UDP opens a SOCKS5 UDP ASSOCIATE tunnel to target.
 func (d *h3Dialer) dialSocks5UDP(ctx context.Context, proxy *url.URL) (net.PacketConn, error) {
 	host := proxy.Hostname()
 	port := proxy.Port()
@@ -143,8 +139,7 @@ func (d *h3Dialer) dialSocks5UDP(ctx context.Context, proxy *url.URL) (net.Packe
 		controlConn: control,
 		relayAddr:   relayAddr,
 	}
-	// WriteTo wraps each datagram's target address in a SOCKS5 UDP header
-	// for the relay. quic-go only sees the tunnel PacketConn.
+	// WriteTo prepends the SOCKS5 UDP header for the relay.
 	return pc, nil
 }
 
@@ -177,8 +172,7 @@ func (d *h3Dialer) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cf
 		case "socks5", "socks5h":
 			pc, err = d.dialSocks5UDP(ctx, s.proxyURL)
 		case "http", "https":
-			// MASQUE CONNECT-UDP over the proxy's HTTP/2 endpoint.  No direct
-			// UDP socket is ever opened on this path.
+			// MASQUE CONNECT-UDP over the proxy's HTTP/2 endpoint; never opens direct UDP.
 			pc, err = d.dialMasqueUDP(ctx, s.proxyURL, target)
 		default:
 			return nil, &Error{
@@ -193,8 +187,7 @@ func (d *h3Dialer) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cf
 
 	cidLen := spec.ConnectionIDLength
 	if cidLen == 0 {
-		// Chromium uses a zero-length source connection ID.  DialEarly/Dial on
-		// a non-single-use Transport would otherwise substitute 4 bytes.
+		// Chromium uses a zero-length source connection ID.
 		cidLen = 0
 	}
 	tr := &quic.Transport{
