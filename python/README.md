@@ -9,7 +9,7 @@ motor vive en `libdamned.so`.
 
 ## Instalación
 
-Ruedas publicadas en PyPI para Linux (x86_64 y aarch64, manylinux_2_28),
+Se publican en PyPI ruedas para Linux (x86_64 y aarch64, manylinux_2_28),
 macOS (Intel y Apple Silicon) y Windows x64. Todas son `py3-none-<plataforma>`,
 así que sirven para Python 3.9+:
 

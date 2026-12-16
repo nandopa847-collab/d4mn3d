@@ -93,8 +93,9 @@ Python 3.9+. Los nombres que produce el workflow son:
 | Windows x64 | `win_amd64` |
 
 `auditwheel` añade varias etiquetas cuando el binario satisface varias
-políticas; pip elige la compatible con la glibc del sistema y el suelo real es
-`manylinux_2_28`.
+políticas (el suelo de compilación es `manylinux_2_28`; además declara las
+heredadas que el `.so` cumple); pip elige la compatible con la glibc del
+sistema.
 
 Si quieres soportar una glibc más antigua, baja la imagen de manylinux
 (`manylinux_2_17_x86_64`, etc.) en `.github/workflows/wheel.yml`. El proyecto

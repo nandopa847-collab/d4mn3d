@@ -63,8 +63,7 @@ Go visible.
 pip install damned
 ```
 
-Ruedas publicadas en PyPI, todas `py3-none-<plataforma>` (sirven para Python
-3.9+):
+Se publican en PyPI ruedas `py3-none-<plataforma>` (sirven para Python 3.9+):
 
 | plataforma | etiqueta de la rueda |
 |---|---|
@@ -74,9 +73,11 @@ Ruedas publicadas en PyPI, todas `py3-none-<plataforma>` (sirven para Python
 | macOS Apple Silicon | `macosx_11_0_arm64` |
 | Windows x64 | `win_amd64` |
 
-`auditwheel` añade a las ruedas Linux las etiquetas heredadas que el binario
-también satisface; el requisito real es glibc ≥ 2.28 (`manylinux_2_28`). Las
-ruedas macOS llevan la arquitectura de su `.dylib` (no `universal2`).
+En Linux `auditwheel` añade, además de `manylinux_2_28` (el suelo con el que se
+construye), las etiquetas heredadas que el binario también cumple
+(`manylinux1`/`manylinux_2_5` en x86_64, `manylinux2014`/`manylinux_2_17` en
+aarch64). Las ruedas macOS llevan la arquitectura de su `.dylib` (no
+`universal2`).
 
 La rueda ya incluye el motor nativo (`libdamned.so` / `libdamned.dylib` /
 `damned.dll`); no hace falta Go ni compilador. Para desarrollar, o para una
