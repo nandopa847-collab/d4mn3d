@@ -81,6 +81,33 @@ congela el error. `Session.diagnose()` usa esos baselines empaquetados.
   dos suites de pytest en verde.
 - Los cambios solo de documentación no necesitan prueba.
 
+## Empaquetado y release
+
+El wheel incluye `damned/_lib/libdamned.so`, por eso es de plataforma
+(`py3-none-manylinux_2_28_x86_64`) aunque el código Python sea puro.
+
+```bash
+./scripts/check_wheel.sh
+```
+
+Ese script compila el `.so`, genera el wheel con `python -m build`, comprueba el
+tag `py3-none-*`, lo instala en un venv limpio y ejecuta `scripts/wheel_smoke.py`
+(servidor HTTP local, sin red). Para un wheel realmente *manylinux* hay que
+compilar dentro del contenedor `quay.io/pypa/manylinux_2_28_x86_64`, que es lo
+que hace `.github/workflows/release.yml`: instala Go, construye, empaqueta y
+ejecuta `auditwheel repair` para retaggear.
+
+Para publicar:
+
+1. Sube la versión en `python/pyproject.toml` (`project.version`).
+2. Crea y sube el tag: `git tag v0.1.0 && git push origin v0.1.0`.
+3. El workflow comprueba que el tag coincide con la versión, construye el wheel,
+   lo prueba y lo publica en PyPI y en la GitHub Release.
+
+La publicación usa *trusted publishing* (OIDC), sin tokens: en PyPI, configura
+el publisher del proyecto `damned` con repositorio, workflow `release.yml` y
+entorno `pypi`. El entorno `pypi` debe existir también en GitHub.
+
 ## Licencia
 
 Al contribuir aceptas que tu aportación se publique bajo la licencia MIT del

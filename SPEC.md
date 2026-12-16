@@ -114,8 +114,12 @@ Cada perfil define, **de forma coherente entre sí**:
   rotación round-robin de proxies. Queda MASQUE/CONNECT-UDP (o un relay
   UDP-sobre-TCP) para HTTP/3 real sobre proxies `http://`/`https://`, y
   health-check/reintento de proxy.
-- **F3 (en curso):** CI (`.github/workflows/ci.yml`), documentación pública,
-  empaquetado (wheels manylinux) y build reproducible del `.so` por plataforma.
+- **F3 (en curso):** CI (`.github/workflows/ci.yml`) y release
+  (`.github/workflows/release.yml`) con wheel `py3-none-manylinux_2_28_x86_64`
+  que empaqueta `libdamned.so`, comprobación de tag/versión y smoke test;
+  `./scripts/check_wheel.sh` para validar el wheel en local. Quedan la
+  configuración del trusted publisher en PyPI y los wheels de otras
+  plataformas (macOS/Windows/arm64).
 
 ## Riesgos conocidos
 

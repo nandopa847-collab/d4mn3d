@@ -57,10 +57,17 @@ El motor es Go porque ahí viven `utls` (ClientHello por perfil) y `fhttp`
 funcionan contra Cloudflare. Se compila una vez a un `.so`; desde Python no hay
 Go visible.
 
-## Instalación (desde el código)
+## Instalación
 
-`damned` todavía no está en PyPI: se instala desde el repositorio. Necesitas
-Go 1.27+ con cgo y un compilador C (gcc/clang); el paquete Python no tiene
+Wheel manylinux (x86_64, glibc ≥ 2.28) publicado en PyPI:
+
+```bash
+pip install damned
+```
+
+El wheel ya incluye `libdamned.so`; no hace falta Go ni compilador. Para otras
+plataformas, o para desarrollar, compila desde el repositorio: necesitas Go
+1.27+ con cgo y un compilador C (gcc/clang). El paquete Python no tiene
 dependencias fuera de la stdlib.
 
 ```bash
@@ -69,7 +76,9 @@ git clone <url-del-repo> d4mn3d && cd d4mn3d
 pip install ./python        # o: pip install -e python
 ```
 
-El `.so` se compila una vez y se puede empaquetar junto al paquete. En
+El `.so` se compila una vez y viaja dentro del paquete. `./scripts/check_wheel.sh`
+construye el wheel, lo instala en un venv limpio y ejecuta una petición local de
+humo; el workflow de release hace lo mismo dentro de manylinux y lo publica. En
 `tests/README.md` están los comandos para correr las pruebas.
 
 ## Perfiles

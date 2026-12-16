@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,13 +8,13 @@ version = "0.1.0"
 description = "HTTP client with real browser impersonation (TLS, HTTP/2 and header order) via libdamned"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "damned" }]
 keywords = ["http", "tls", "fingerprint", "impersonation", "curl_cffi", "ja3"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: POSIX :: Linux",
     "Topic :: Internet :: WWW/HTTP",
 ]
@@ -26,7 +26,9 @@ test = ["pytest>=7"]
 [tool.setuptools]
 package-dir = { "" = "." }
 packages = ["damned"]
-include-package-data = true
+# The .so and data files are listed explicitly below; enabling
+# include-package-data would also try to treat _lib/_data as packages.
+include-package-data = false
 
 [tool.setuptools.package-data]
 damned = [

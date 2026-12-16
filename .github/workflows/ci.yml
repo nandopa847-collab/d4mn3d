@@ -55,6 +55,21 @@ jobs:
       - name: Local integration tests (real .so, no network)
         run: PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" python -m pytest tests -m "not network" -q
 
+  wheel:
+    name: Wheel packaging (linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and smoke-test the wheel
+        run: ./scripts/check_wheel.sh
+
   network-fingerprints:
     name: Live fingerprint check (tls.peet.ws)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

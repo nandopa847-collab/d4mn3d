@@ -9,22 +9,30 @@ motor vive en `libdamned.so`.
 
 ## Instalación
 
-El paquete necesita la biblioteca nativa. Compílala desde la raíz del repo:
+Wheel manylinux (x86_64, glibc ≥ 2.28) publicado en PyPI:
+
+```bash
+pip install damned
+```
+
+El wheel incluye `libdamned.so`; no necesitas Go. Para otras plataformas, o
+para desarrollo, compila desde la raíz del repo:
 
 ```bash
 ./scripts/build.sh          # genera dist/libdamned.so
 pip install -e python       # o: pip install python/
 ```
 
-El paquete busca `libdamned.so` en este orden:
+Orígenes que busca el paquete, en orden:
 
 1. `$DAMNED_LIB` (archivo o directorio).
 2. `<repo>/dist/libdamned.so`.
-3. `python/damned/_lib/libdamned.so`.
+3. `python/damned/_lib/libdamned.so` (lo que va dentro del wheel).
 4. Cada directorio de `$LD_LIBRARY_PATH`.
 
-Si no la encuentra, el error explica cómo compilarla. También puedes copiarla a
-`python/damned/_lib/` para empaquetarla como *package data*.
+Si no la encuentra, el error explica cómo compilarla. `./scripts/check_wheel.sh`
+empaqueta el wheel, lo instala en un venv limpio y verifica que la biblioteca
+cargue y que una petición funcione.
 
 ## Uso rápido
 
