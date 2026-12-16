@@ -32,7 +32,7 @@ jobs:
       - name: go vet
         run: go vet ./core/ ./bridge/
       - name: go test
-        run: CGO_ENABLED=1 go test ./core/ -count=1
+        run: CGO_ENABLED=1 go test ./core/ ./bridge/ -count=1
 
   python:
     name: Python API + local integration

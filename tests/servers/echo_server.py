@@ -196,7 +196,11 @@ class EchoHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         if self.command != "HEAD":
-            self.wfile.write(data)
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError):
+                # El cliente canceló o cerró mientras escribíamos.
+                pass
 
     do_GET = _handle
     do_POST = _handle

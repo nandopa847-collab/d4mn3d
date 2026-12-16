@@ -13,7 +13,15 @@ tests/
   baselines/<perfil>.json   fingerprint de referencia de cada perfil
   fixtures/peet_all_example.json  respuesta real de peet.ws (anonimizada), para tests offline
   servers/echo_server.py    servidor HTTP local de eco (tests sin red)
+  servers/ws_server.py      servidor WebSocket local RFC 6455 (ws:// y wss://)
+  servers/proxy_server.py   proxy local HTTP CONNECT (con auth) y SOCKS5 (con/sin auth)
+  fixtures/localhost-*.pem  certificado/clave de pruebas para wss:// local
   test_echo.py              tests del servidor de eco (urllib + sockets)
+  test_client_local.py      cliente real contra echo_server (sin red externa)
+  test_websocket_local.py   WebSockets reales contra ws_server (sin red externa)
+  test_proxy_local.py       HTTP/WSS/AsyncSession a través de proxies locales
+  test_stress_local.py      concurrencia, cuerpos grandes, WebSockets y limpieza
+  test_world.py             controles contra servicios públicos (network)
   test_fingerprint.py       tests de normalización (offline) y contra peet.ws (network)
   conftest.py               deja importables echo_server y fingerprint_core
   pytest.ini                registra el marker `network`
@@ -21,6 +29,8 @@ scripts/
   fingerprint_core.py       wrapper de compatibilidad sobre damned.diagnose
   fingerprint_report.py     CLI: generar baseline / comparar
   cloudflare_check.py       CLI: probar endpoints con challenge
+  stress.py                 runner de estrés local configurable (tabla/JSON)
+  world_check.py            runner de mundo real (PASS/FAIL/SKIP, JSON)
 python/damned/diagnose.py parser de peet.ws, normalización, comparación y reglas por perfil
 ```
 
@@ -56,11 +66,9 @@ cifrados, `akamai_fingerprint`, `settings`, `window_update`, `priority`,
 Regenerar **todos** los perfiles:
 
 ```bash
-for p in chrome_155 chrome_152 chrome_154 chrome_131 chrome_133 chrome_120 \
-         firefox_144 firefox_147 firefox_148 firefox_153 firefox_154 firefox_155 firefox_120 \
-         safari_26_0 safari_26_0_1 safari_27_0 safari_27_2 safari_16_0 \
-         safari_ios_18_5 safari_ios_26_0 safari_ios_27_0 safari_ipad_15_6 \
-         opera_91 brave_146 zalando_android_mobile; do
+for p in chrome_155 \
+         firefox_144 firefox_147 firefox_148 firefox_153 firefox_154 firefox_155 \
+         safari_26_0 safari_26_0_1 safari_27_0 safari_27_2 safari_ios_27_0; do
   python scripts/fingerprint_report.py --profile "$p" \
       --out "tests/baselines/$p.json"
 done
@@ -105,27 +113,42 @@ Informativos (se muestran pero no rompen): `ciphers`, `akamai_fingerprint`,
 ## Tests
 
 ```bash
-# Sin red: servidor de eco + normalización del fixture
-pytest tests -m "not network"
+# Sin red: servidores de eco/WebSocket/proxy locales, estrés y normalización
+PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" pytest tests -m "not network"
 
-# Todo (los perfiles sin baseline se saltan; los demás piden a peet.ws)
-pytest tests
+# Todo (incluye peet.ws, Cloudflare trace, WebSockets reales y HTTP/3 directo)
+PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" pytest tests
 
-# Solo fingerprints de red (incluye HTTP/3 directo a cloudflare-quic.com)
-pytest tests -m network -v
+# Solo tests de red
+PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" pytest tests -m network -v
 
 # Un perfil concreto
-pytest tests -m network -k chrome_155 -v
+PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" pytest tests -m network -k chrome_155 -v
+
+# Estrés local configurable (escala y métricas; --json para guardar)
+PYTHONPATH=python python scripts/stress.py --workers 8 --requests 50 --json /tmp/stress.json
+
+# Escala de los tests de estrés de pytest
+PYTHONPATH=python DAMNED_LIB="$PWD/dist/libdamned.so" DAMNED_STRESS_SCALE=4 pytest tests/test_stress_local.py -q
+
+# Mundo real: 12 perfiles, WebSocket público, HTTP/3 y descarga
+PYTHONPATH=python python scripts/world_check.py --json /tmp/world.json
 ```
+
+`test_proxy_local.py` levanta proxies locales (HTTP CONNECT con Basic auth y
+SOCKS5 con/sin usuario) y verifica HTTP y `wss://` a través de ellos, el mapa
+`proxies`, round-robin, fallo de autenticación y `AsyncSession`. El estrés y
+los tests de mundo real no ocultan errores: cada escenario cuenta sus fallos y
+`stress.py` / `world_check.py` salen con código 1 si hay alguno.
 
 `test_profile_matches_baseline` exige coincidencia exacta de `ja3_hash`, `ja4`
 (si el baseline lo tiene), `tls_version`, `alpn`, `settings_ids` (ids y orden),
 `window_update`, `priority` y `pseudo_order`. Un `SKIP` no falla: significa que
 el campo no aplica o no está en el baseline.
 
-Los tests locales arrancan `echo_server.py` en un puerto efímero y verifican
-método, path, query, cuerpo (incluido chunked y binario) y el **orden** de las
-cabeceras. `test_client_local.py` cubre además:
+Los tests locales arrancan `echo_server.py` y `ws_server.py` en puertos
+efímeros y verifican método, path, query, cuerpo (incluido chunked y binario),
+orden de cabeceras y WebSockets reales sin salir a internet. `test_client_local.py` cubre además:
 
 - multipart por streaming de 512 KiB con fuente no seekable;
 - replay de una fuente seekable tras 307 y error explícito con una no seekable;
@@ -134,7 +157,8 @@ cabeceras. `test_client_local.py` cubre además:
   descarga que gotea no expira);
 - timeout de CONNECT contra un proxy que no responde;
 - `cancel_event` sincrónico con cabeceras, cuerpo y subida bloqueada;
-- cancelación de una tarea `AsyncSession`.
+- cancelación de una tarea `AsyncSession`;
+- WebSockets locales `ws://`/`wss://`: handshake con perfil/headers/cookies/origen/subprotocolo, eco texto/binario y mensajes grandes, fragmentación con ping, cierre del servidor, rechazo 403, subprotocolo no ofrecido y TLS verificado con el certificado de pruebas.
 
 ## Interpretar un DIFF
 

@@ -24,7 +24,7 @@ trap 'rm -rf "$VENV"' EXIT
 "$PYTHON" -m venv "$VENV"
 "$VENV/bin/pip" install --quiet --upgrade pip setuptools build
 
-rm -rf "$OUT"
+rm -rf "$OUT" "$ROOT/python/build"
 mkdir -p "$OUT"
 "$VENV/bin/python" -m build --wheel --no-isolation --outdir "$OUT" "$ROOT/python"
 
