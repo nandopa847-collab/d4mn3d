@@ -42,6 +42,7 @@ damned = [
     "_lib/*.so",
     "_lib/*.dylib",
     "_lib/*.dll",
+    "_lib/*.pyd",
     "*.so",
     "_data/*.gz",
     "_data/baselines/*.json",

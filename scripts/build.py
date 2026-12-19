@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -135,7 +136,36 @@ def main() -> int:
     print(f"    {header}")
     print(f"    {PYLIB / SO_NAME}")
     print(f"    {PYLIB / H_NAME}")
+
+    build_fast_ext(cc)
     return 0
+
+
+def build_fast_ext(cc: str) -> None:
+    """Compila python/damned/_fast.c -> _lib/_damnedfast.* (opcional).
+
+    La extensión CPython evita ctypes en el camino caliente. Usa dlopen, así
+    que solo aplica a POSIX; en Windows se omite y Python cae a ctypes.
+    """
+    if os.name == "nt":
+        print("==> _damnedfast: omitido en Windows (sin dlopen); se usa ctypes")
+        return
+    src = ROOT / "python" / "damned" / "_fast.c"
+    if not src.is_file():
+        return
+    include = sysconfig.get_paths()["include"]
+    ext_suffix = ".so"
+    out = PYLIB / f"_damnedfast{ext_suffix}"
+    cmd = [cc, "-O2", "-shared", "-fPIC", f"-I{include}", "-o", str(out), str(src)]
+    if sys.platform.startswith("linux"):
+        cmd.append("-ldl")
+    print(f"==> cc _damnedfast -> {out}")
+    proc = subprocess.run(cmd, cwd=ROOT, text=True, capture_output=True)
+    if proc.returncode != 0:
+        print(f"aviso: no se pudo compilar _damnedfast ({proc.stderr.strip()}); "
+              "se usará el camino ctypes", file=sys.stderr)
+        return
+    print(f"    {out}")
 
 
 if __name__ == "__main__":

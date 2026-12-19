@@ -469,6 +469,27 @@ def _has_error(text: str) -> bool:
     return bool(payload.kind.strip() or payload.msg.strip())
 
 
+def _load_fast(lib_path: Optional[str]) -> Any:
+    """Load the optional compiled fast path (_damnedfast) when present."""
+
+    try:
+        import importlib.util
+
+        name = "_damnedfast.pyd" if sys.platform == "win32" else "_damnedfast.so"
+        path = Path(__file__).resolve().parent / "_lib" / name
+        if not path.is_file() or not lib_path:
+            return None
+        spec = importlib.util.spec_from_file_location("_damnedfast", str(path))
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.init(str(lib_path))
+        return module if module.ready() else None
+    except Exception:
+        return None
+
+
 class _Lib:
     """Wrapper around the loaded ctypes functions."""
 
@@ -479,6 +500,7 @@ class _Lib:
         self._fn_request = self.cdll.damned_request
         self._fn_request_meta = getattr(self.cdll, "damned_request_meta", None)
         self._fn_response_meta = self.cdll.damned_response_meta
+        self._fn_fast = _load_fast(self.path)
         self._fn_response_read = self.cdll.damned_response_read
         self._fn_response_close = self.cdll.damned_response_close
         self._fn_free_string = self.cdll.damned_free_string
@@ -543,7 +565,18 @@ class _Lib:
         predates the fused export.
         """
 
+        fast = self._fn_fast
         fn = self._fn_request_meta
+        if fast is not None:
+            result = fast.request_meta(handle, raw)
+            if isinstance(result, str):
+                raise error_from_payload(result, url=url or None)
+            if result is None:
+                message = self.session_error(handle)
+                if not _has_error(message):
+                    message = self.last_error()
+                raise error_from_payload(message, url=url or None)
+            return result
         if fn is None:
             response = self.request_raw(handle, raw, url)
             meta, prefix = self.response_meta(response)
