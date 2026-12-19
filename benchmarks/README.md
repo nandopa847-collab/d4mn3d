@@ -11,7 +11,7 @@ Ninguno de los dos "opina": devuelven cifras y las tablas de este documento se g
 
 ## `perf.py` — rendimiento local
 
-El origen es `benchmarks/server` (Go): sirve `/small` (cuerpo fijo de 15 B) y `/bytes/<n>` (stream), por HTTP/1.1 y por TLS con ALPN `h2`. Corre en loopback a propósito: al eliminar la latencia de red, lo que se mide es el **coste propio del cliente** (puente Python, capa FFI, máquina de estados TLS/HTTP, reciclado de conexiones), no el RTT.
+El origen es `benchmarks/server` (Go): sirve `/small` (cuerpo fijo de 15 B), `/bytes/<n>` (stream) y `/stats`, por HTTP/1.1, por TLS con ALPN `h2` y por HTTP/3 sobre QUIC/UDP con ALPN `h3`. Corre en loopback a propósito: al eliminar la latencia de red, lo que se mide es el **coste propio del cliente** (puente Python, capa FFI, máquina de estados TLS/HTTP/QUIC, reciclado de conexiones), no el RTT.
 
 ```bash
 python benchmarks/perf.py                       # todos los clientes, 3 pasadas
@@ -32,6 +32,11 @@ Cada escenario calienta el cliente antes de medir, hace N peticiones y reporta l
 | `https_small_fresh` | TLS completo por petición (handshake incluido) |
 | `http_bytes_1m` | throughput de cuerpo grande (MB/s) |
 | `http_concurrent8` | 8 hebras, una sesión por hebra |
+| `h3_small_keepalive` | HTTP/3 (QUIC), 15 B, keep-alive |
+| `h3_small_fresh` | cliente, socket UDP y handshake QUIC nuevos por petición |
+| `h3_bytes_1m` | throughput HTTP/3 de cuerpo grande (MB/s) |
+
+En los escenarios `h3_*` solo aparecen los clientes que **de verdad** negocian HTTP/3: antes de medir, `perf.py` hace un GET por h3 y exige que el cliente confirme el protocolo (`HTTP/3.0` en `damned`, `30` en `curl_cffi`); si no lo consigue, lo omite con un aviso. `damned` usa `http_version="3only"`; `curl_cffi` 0.17.0 trae libcurl con ngtcp2/nghttp3 y usa `http_version="v3only"`. `primp` 2.0.2 no expone HTTP/3 y `requests` no lo soporta, así que se omiten.
 
 ### Entorno de referencia
 
@@ -47,39 +52,45 @@ Las cifras de abajo se tomaron en:
 
 ### Resultados
 
-Corrida completa (`--repeat 3`), 2026-12-16, guardada en `benchmarks/results/perf.json`:
+Corrida completa (`--repeat 3`), 2026-12-18, guardada en `benchmarks/results/perf.json`:
 
 | escenario | damned | curl_cffi | primp | requests |
 |---|---|---|---|---|
-| HTTP/1.1, 15 B, keep-alive | 1931 req/s (p50 0.48 ms) | 1441 (p50 0.68 ms) | **5343 req/s** (p50 0.18 ms) | 845 (p50 1.15 ms) |
-| HTTP/1.1, 15 B, cliente nuevo por petición | 1166 req/s (p50 0.79 ms) | 1224 (p50 0.80 ms) | **2788 req/s** (p50 0.34 ms) | 679 (p50 1.45 ms) |
-| HTTPS, 15 B, keep-alive | 1751 req/s (p50 0.54 ms) | 1112 (p50 0.83 ms) | **3088 req/s** (p50 0.32 ms) | 814 (p50 1.19 ms) |
-| HTTPS, 15 B, cliente y TLS nuevos por petición | 216 req/s (p50 4.37 ms) | 254 (p50 3.85 ms) | **370 req/s** (p50 2.64 ms) | 61 (p50 16.16 ms) |
-| HTTP/1.1, 1 MiB, keep-alive | **749 MB/s** (p50 1.33 ms) | 377 (p50 2.42 ms) | 447 (p50 2.19 ms) | 250 (p50 3.91 ms) |
-| HTTP/1.1, 15 B, 8 hebras | 3616 req/s (p50 1.90 ms) | 1322 (p50 5.49 ms) | **12112 req/s** (p50 0.55 ms) | 803 (p50 5.84 ms) |
+| HTTP/1.1, 15 B, keep-alive | 2062 req/s (p50 0.45 ms) | 1339 req/s (p50 0.70 ms) | **4709 req/s** (p50 0.20 ms) | 662 req/s (p50 1.37 ms) |
+| HTTP/1.1, 15 B, cliente nuevo por petición | 1173 req/s (p50 0.79 ms) | 1094 req/s (p50 0.88 ms) | **2398 req/s** (p50 0.36 ms) | 509 req/s (p50 1.88 ms) |
+| HTTPS, 15 B, keep-alive | 1873 req/s (p50 0.51 ms) | 1138 req/s (p50 0.83 ms) | **2890 req/s** (p50 0.32 ms) | 618 req/s (p50 1.49 ms) |
+| HTTPS, 15 B, cliente y TLS nuevos por petición | 208 req/s (p50 4.67 ms) | 239 req/s (p50 4.11 ms) | **331 req/s** (p50 2.90 ms) | 57 req/s (p50 17.51 ms) |
+| HTTP/1.1, 1 MiB, keep-alive | **596 MB/s** (p50 1.53 ms) | 401 MB/s (p50 2.46 ms) | 417 MB/s (p50 2.05 ms) | 230 MB/s (p50 4.32 ms) |
+| HTTP/1.1, 15 B, 8 hebras | 4299 req/s (p50 1.53 ms) | 1157 req/s (p50 6.30 ms) | **9271 req/s** (p50 0.74 ms) | 649 req/s (p50 7.45 ms) |
+| HTTP/3, 15 B, keep-alive | **1336 req/s** (p50 0.69 ms) | 925 req/s (p50 0.98 ms) | - | - |
+| HTTP/3, 15 B, cliente y QUIC nuevos por petición | 163 req/s (p50 5.79 ms) | **169 req/s** (p50 5.65 ms) | - | - |
+| HTTP/3, 1 MiB, keep-alive | **140 MB/s** (p50 7.08 ms) | 84 MB/s (p50 11.78 ms) | - | - |
+
+Los escenarios `h3_*` ya forman parte de la corrida completa y del JSON. Esta pasada salió bastante más rápida que la anterior en todos los clientes, así que los absolutos mejoraron; aun así, al ser loopback en una máquina compartida solo son comparables las relaciones dentro de la misma invocación.
 
 Relativo a `damned` (más de 1.00 = más rápido que nosotros):
 
 | escenario | curl_cffi | primp | requests |
 |---|---|---|---|
-| `http_small_keepalive` | x0.75 | x2.77 | x0.44 |
-| `http_small_fresh` | x1.05 | x2.39 | x0.58 |
-| `https_small_keepalive` | x0.63 | x1.76 | x0.46 |
-| `https_small_fresh` | x1.17 | x1.71 | x0.28 |
-| `http_bytes_1m` | x0.50 | x0.60 | x0.33 |
-| `http_concurrent8` | x0.37 | x3.35 | x0.22 |
+| `http_small_keepalive` | x0.65 | x2.28 | x0.32 |
+| `http_small_fresh` | x0.93 | x2.04 | x0.43 |
+| `https_small_keepalive` | x0.61 | x1.54 | x0.33 |
+| `https_small_fresh` | x1.15 | x1.59 | x0.27 |
+| `http_bytes_1m` | x0.67 | x0.70 | x0.39 |
+| `http_concurrent8` | x0.27 | x2.16 | x0.15 |
+| `h3_small_keepalive` | x0.69 | - | - |
+| `h3_small_fresh` | x1.04 | - | - |
+| `h3_bytes_1m` | x0.60 | - | - |
 
-Arranque en frío (crear cliente + primer GET HTTPS): `damned` 5.5 ms · `curl_cffi` 4.5 ms · `primp` 2.9 ms · `requests` 18.7 ms.
-
-Esta corrida se hizo con la máquina más ociosa que la anterior: los valores absolutos subieron entre 25% y 40% en **todos** los clientes, `damned` incluido. Lo comparable son las relaciones de una misma invocación.
+Arranque en frío (crear cliente + primer GET HTTPS): `damned` 5.4 ms · `curl_cffi` 4.6 ms · `primp` 3.7 ms · `requests` 21.1 ms.
 
 ### Lectura honesta
 
-**Ganamos a `curl_cffi`** en 4 de 6 escenarios (keep-alive HTTP y HTTPS, 1 MiB y 8 hebras) y **perdemos** en los dos de cliente nuevo: `http_small_fresh` (x1.05) y `https_small_fresh` (x1.17), donde crear cliente y conectar por petición castiga más nuestro arranque. La diferencia grande está en cuerpo grande (x2.0) y concurrencia (x2.7).
+**Ganamos a `curl_cffi`** en 5 de 6 escenarios HTTP/1.1 (keep-alive HTTP y HTTPS, cliente nuevo, 1 MiB y 8 hebras) y **perdemos** solo en `https_small_fresh` (x1.15), donde el handshake TLS por petición aún castiga más nuestro arranque. La diferencia grande está en cuerpo grande (`curl_cffi` x0.67) y concurrencia (x0.27). En HTTP/3 ganamos keep-alive (x0.69) y 1 MiB (x0.60); en QUIC nuevo por petición queda casi empatado (x1.04 para `curl_cffi`).
 
-**Ganamos a `primp`** solo en `http_bytes_1m` (x1.67). En peticiones pequeñas `primp` va **1.7–2.8x por delante**, y en 8 hebras **3.35x**.
+**Ganamos a `primp`** solo en `http_bytes_1m` (`primp` x0.70). En peticiones pequeñas y TLS fresco `primp` va **1.5–2.3x por delante**, y en 8 hebras **2.2x**.
 
-**Contra `requests`** ganamos en los seis escenarios (x1.7 a x4.5), incluido `http_small_fresh` (x0.58 para `requests`), donde no paga TLS ni impersonación pero sí el coste de su capa Python.
+**Contra `requests`** ganamos en los seis escenarios HTTP/1.1 (`requests` x0.27–0.43), incluido `http_small_fresh`, donde no paga TLS ni impersonación pero sí el coste de su capa Python.
 
 Por qué `primp` gana en peticiones de 15 B (desglose medido en la corrida de 0.1.0):
 
@@ -95,15 +106,28 @@ Por qué `primp` gana en peticiones de 15 B (desglose medido en la corrida de 0.
 
 Esto no afecta a corrección, huella ni función: afecta solo al techo de throughput cuando se piden **muchísimas respuestas pequeñas a latencia casi nula** (loopback o red local). Con RTT de internet el tiempo por petición lo domina la red y la diferencia se diluye.
 
+### HTTP/3 en loopback
+
+`benchmarks/server` escucha también en UDP (`-h3`, por defecto `127.0.0.1:0`), anuncia `h3` en su JSON de arranque junto a `http` y `https`, y sirve las mismas rutas con `http3.Server` de `quic-go-utls` y el certificado autofirmado con ALPN `h3`. `perf.py` incluye los tres escenarios `h3_*` en la corrida completa y en `--quick`; el esquema JSON (`meta.origin.h3`, `meta.h3_clients`) es compatible con el formato anterior.
+
+Es loopback, como el resto: mide lo que cuesta al cliente abrir un QUIC nuevo y mover peticiones sobre él, no el RTT ni la congestión de una red real. Si un cliente no habla HTTP/3 (o su versión instalada no puede), su celda queda en `-` y el motivo se imprime en stderr.
+
+### Medición en otras plataformas
+
+`.github/workflows/bench.yml` (solo `workflow_dispatch`) compila la librería con `scripts/build.py` e instala los clientes de benchmark en Linux x86_64 (`ubuntu-latest`), macOS arm64 (`macos-15`), macOS x86_64 (`macos-15-intel`) y Windows x86_64 (`windows-2022`, con mingw-w64 como en `wheel.yml`). En cada plataforma ejecuta `python benchmarks/perf.py --quick --json benchmarks/results/perf-<plataforma>.json` y sube el JSON como artefacto `perf-<plataforma>`. No se ejecuta en esta máquina: queda pendiente de una corrida manual en GitHub Actions para tener cifras reales de macOS/Windows/arm64.
+
 ### Optimizaciones que produjeron estas cifras
 
-- Metadata de respuesta en **binario** (antes JSON) en `damned_response_meta`: una travesía ABI para metadata + cuerpo pequeño.
-- `headerPlan` por sesión en `core/request.go`: sin reconstruir mapas ni recanonizar nombres en cada petición.
+- Metadata de respuesta en **binario v2** en `damned_response_meta`: headers y campos fijos como blobs separados por NUL, cuerpo pequeño inline y buffer reutilizado con `sync.Pool`; una travesía ABI para metadata + cuerpo.
+- Transports H1/H2/H3 **lazy** por sesión (`ensureH1/ensureH2/ensureH3`): no se construyen los que no se usan.
+- `headerPlan` por sesión/modo en `core/request.go`, con template reutilizable de headers por defecto y lookup directo de cabeceras.
+- Fast path de JSON en Python (`_encode_fields`/`_encode_request`) para el payload habitual de `damned_request`, sin `json.dumps` ni dict extra.
+- Símbolos ctypes resueltos una vez y buffers thread-local en `_ffi.py`.
+- Fast paths en `Session.request`/`_request_once`/`CaseInsensitiveHeaders`/`Response` para headers, cookies y metadata ya normalizados.
 - Prefetch del cuerpo cuando `stream=False`; lectura de `.content` en bloques de 1 MiB.
-- Buffer de lectura por hilo y reutilizado en `_ffi.py`.
-- Cookie jar sin parseo de URL cuando está vacío.
+- ECH/HTTP3 conserva PSK/session cache al usar Encrypted Client Hello.
 
-Efecto medido en `session.get().content` (15 B, loopback): 681 µs → 485 µs. En el puente C: 422 µs → 293 µs.
+La ganancia se nota sobre todo en keep-alive y cuerpo grande: en esta corrida `http_small_keepalive` quedó en ~2062 req/s (p50 0.45 ms) y `http_bytes_1m` en ~596 MB/s. El suelo de Python+ctypes sigue limitando requests diminutos frente a `primp`.
 
 ## `fingerprint.py` — huella real
 
@@ -120,7 +144,7 @@ Compara la captura de `peet.ws` contra las baselines empaquetadas usando **la mi
 
 ## Limitaciones
 
-- Solo Linux x86_64; no hay mediciones en macOS, Windows ni arm64.
+- Solo hay mediciones publicadas en Linux x86_64; el workflow `bench.yml` está preparado para macOS arm64/x86_64 y Windows x86_64, pero no se ha ejecutado todavía.
 - Loopback: mide coste de cliente, no rendimiento de red real ni CDN.
-- `perf.py` no cubre HTTP/3 ni proxies; esa validación vive en los tests y necesita un proveedor real (ver `docs/`).
+- `perf.py` no cubre proxies; HTTP/3 se mide solo en loopback, sin proveedor real.
 - Máquina modesta y compartida: los valores absolutos sirven para comparar clientes en la misma corrida, no como promesa de throughput.

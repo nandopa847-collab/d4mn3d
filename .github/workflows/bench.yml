@@ -1,0 +1,94 @@
+name: Benchmarks
+
+# Manual: rendimiento local (loopback) por plataforma; sube el JSON como artefacto.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  CGO_ENABLED: "1"
+
+jobs:
+  bench:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: macos-arm64
+            os: macos-15
+          - name: macos-x86_64
+            os: macos-15-intel
+          - name: windows-x86_64
+            os: windows-2022
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # cgo needs gcc (mingw-w64); locate it instead of hardcoding choco's path.
+      - name: Install mingw-w64
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          choco install -y mingw --no-progress
+          gcc_path=""
+          for root in /c/ProgramData /c/mingw64 /c/tools/mingw64 /c/msys64/mingw64; do
+            [ -d "$root" ] || continue
+            gcc_path="$(find "$root" -maxdepth 6 -name gcc.exe -print -quit 2>/dev/null)"
+            [ -n "$gcc_path" ] && break
+          done
+          if [ -z "$gcc_path" ]; then
+            echo "error: mingw-w64 installed but gcc.exe was not found" >&2
+            exit 1
+          fi
+          mingw_bin="$(dirname "$gcc_path")"
+          echo "MINGW_BIN=$mingw_bin" >> "$GITHUB_ENV"
+          echo "$mingw_bin" >> "$GITHUB_PATH"
+          "$gcc_path" --version
+
+      - name: Build native engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export CC=gcc
+          fi
+          python scripts/build.py
+
+      - name: Install benchmark clients
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet --upgrade pip
+          # perf.py omite con aviso los clientes que no instalen en esta plataforma.
+          for pkg in curl_cffi primp requests; do
+            python -m pip install --quiet "$pkg" || echo "aviso: $pkg no disponible en esta plataforma"
+          done
+
+      - name: Run perf (quick)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python benchmarks/perf.py --quick --json "benchmarks/results/perf-${{ matrix.name }}.json"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: perf-${{ matrix.name }}
+          path: benchmarks/results/perf-${{ matrix.name }}.json
+          if-no-files-found: error

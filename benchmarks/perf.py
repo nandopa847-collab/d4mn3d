@@ -20,7 +20,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SERVER_BIN = REPO_ROOT / "benchmarks" / ".bin" / "benchserver"
+SERVER_BIN = (
+    REPO_ROOT
+    / "benchmarks"
+    / ".bin"
+    / ("benchserver.exe" if os.name == "nt" else "benchserver")
+)
 PROFILE = "chrome_155"
 
 # Origin server
@@ -28,7 +33,11 @@ PROFILE = "chrome_155"
 
 def build_server(force: bool = False) -> Path:
     SERVER_BIN.parent.mkdir(parents=True, exist_ok=True)
-    if SERVER_BIN.exists() and not force:
+    source = REPO_ROOT / "benchmarks" / "server" / "main.go"
+    stale = not SERVER_BIN.exists() or (
+        source.exists() and source.stat().st_mtime > SERVER_BIN.stat().st_mtime
+    )
+    if not force and not stale:
         return SERVER_BIN
     cmd = ["go", "build", "-o", str(SERVER_BIN), "./server"]
     proc = subprocess.run(cmd, cwd=REPO_ROOT / "benchmarks", capture_output=True, text=True)
@@ -51,6 +60,7 @@ class Origin:
         info = json.loads(line)
         self.http = info["http"]
         self.https = info["https"]
+        self.h3 = info.get("h3", "")
 
     def close(self) -> None:
         self.proc.terminate()
@@ -68,6 +78,9 @@ class Adapter:
     version = "?"
     target = PROFILE
     proto_note = ""
+    supports_h3 = False
+    use_h3 = False
+    last_proto: object = None
 
     def start(self) -> None:  # pragma: no cover - cada cliente lo implementa
         raise NotImplementedError
@@ -103,6 +116,7 @@ def _damned_lib_default() -> None:
 
 class DamnedAdapter(Adapter):
     name = "damned"
+    supports_h3 = True
 
     def __init__(self, target: str = PROFILE) -> None:
         _damned_lib_default()
@@ -116,12 +130,16 @@ class DamnedAdapter(Adapter):
 
     def start(self) -> None:
         self.s = self._Session(
-            impersonate=self.target, http_version="auto", timeout=30, verify=False
+            impersonate=self.target,
+            http_version="3only" if self.use_h3 else "auto",
+            timeout=30,
+            verify=False,
         )
 
     def get(self, url: str) -> int:
         response = self.s.get(url)
         response.content  # consumir el cuerpo como los demás clientes
+        self.last_proto = response.http_version
         return response.status_code
 
     def stop(self) -> None:
@@ -137,6 +155,7 @@ class DamnedAdapter(Adapter):
 
 class CurlCffiAdapter(Adapter):
     name = "curl_cffi"
+    supports_h3 = True
     _TARGETS = {
         "chrome_155": "chrome152",
         "firefox_155": "firefox155",
@@ -154,13 +173,15 @@ class CurlCffiAdapter(Adapter):
         self.native = self._TARGETS.get(target, "chrome152")
 
     def start(self) -> None:
-        self.s = self._requests.Session(
-            impersonate=self.native, verify=False, timeout=30
-        )
+        kwargs: dict = {"impersonate": self.native, "verify": False, "timeout": 30}
+        if self.use_h3:
+            kwargs["http_version"] = "v3only"
+        self.s = self._requests.Session(**kwargs)
 
     def get(self, url: str) -> int:
         response = self.s.get(url)
         response.content
+        self.last_proto = response.http_version
         return response.status_code
 
     def stop(self) -> None:
@@ -260,6 +281,7 @@ class Scenario:
     fresh: bool = False
     threads: int = 0
     body: int = 0
+    h3: bool = False
 
 
 SCENARIOS: list[Scenario] = [
@@ -269,6 +291,9 @@ SCENARIOS: list[Scenario] = [
     Scenario("https_small_fresh", "HTTPS, 15 B, cliente y TLS nuevos por petición", "/small", 50, tls=True, fresh=True),
     Scenario("http_bytes_1m", "HTTP/1.1, 1 MiB, keep-alive", "/bytes/1048576", 24, body=1 << 20),
     Scenario("http_concurrent8", "HTTP/1.1, 15 B, 8 hebras", "/small", 80, threads=8),
+    Scenario("h3_small_keepalive", "HTTP/3, 15 B, keep-alive", "/small", 250, tls=True, h3=True),
+    Scenario("h3_small_fresh", "HTTP/3, 15 B, cliente y QUIC nuevos por petición", "/small", 25, tls=True, fresh=True, h3=True),
+    Scenario("h3_bytes_1m", "HTTP/3, 1 MiB, keep-alive", "/bytes/1048576", 24, tls=True, h3=True, body=1 << 20),
 ]
 
 
@@ -287,19 +312,72 @@ def _conn_reuse(origin: Origin, before: dict, requests: int) -> float:
     return connections / max(1, min(requests, served))
 
 
-def _open(adapter_cls: type[Adapter]) -> Adapter:
+def _open(adapter_cls: type[Adapter], h3: bool = False) -> Adapter:
     client = adapter_cls()
+    client.use_h3 = h3
     client.start()
     return client
+
+
+def _is_h3_proto(proto: object) -> bool:
+    if isinstance(proto, int):
+        # CURL_HTTP_VERSION_3 / 3ONLY en libcurl.
+        return proto >= 30
+    text = str(proto or "").strip().lower()
+    return text in ("h3", "http/3", "http/3.0", "30", "31")
+
+
+def _probe_h3(adapter_cls: type[Adapter], origin: Origin) -> bool:
+    """Comprueba que el cliente negocia HTTP/3 real contra el origen."""
+    if not adapter_cls.supports_h3:
+        print(
+            "aviso: %s no soporta HTTP/3; se omite en los escenarios h3"
+            % adapter_cls.name,
+            file=sys.stderr,
+        )
+        return False
+    if not origin.h3:
+        print(
+            "aviso: el origen no expone HTTP/3; se omiten los escenarios h3",
+            file=sys.stderr,
+        )
+        return False
+    client = None
+    try:
+        client = _open(adapter_cls, h3=True)
+        status = client.get(origin.h3 + "/small")
+        if status != 200 or not _is_h3_proto(client.last_proto):
+            raise RuntimeError(
+                "respuesta %d con protocolo %r" % (status, client.last_proto)
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 - se reporta y se omite
+        print(
+            "aviso: %s no completa HTTP/3 contra el origen (%s); se omite en escenarios h3"
+            % (adapter_cls.name, exc),
+            file=sys.stderr,
+        )
+        return False
+    finally:
+        if client is not None:
+            try:
+                client.stop()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def run_scenario(adapter_cls: type[Adapter], scenario: Scenario, origin: Origin) -> dict:
     if scenario.threads:
         return _run_threads(adapter_cls, scenario, origin)
 
-    base = origin.https if scenario.tls else origin.http
+    if scenario.h3:
+        base = origin.h3
+    elif scenario.tls:
+        base = origin.https
+    else:
+        base = origin.http
     url = base + scenario.path
-    client = _open(adapter_cls)
+    client = _open(adapter_cls, h3=scenario.h3)
     try:
         for _ in range(3 if scenario.fresh else 10):  # warmup
             client.get(url)
@@ -311,7 +389,7 @@ def run_scenario(adapter_cls: type[Adapter], scenario: Scenario, origin: Origin)
         for _ in range(scenario.n):
             if scenario.fresh:
                 client.stop()
-                client = _open(adapter_cls)
+                client = _open(adapter_cls, h3=scenario.h3)
             started = time.perf_counter_ns()
             status = client.get(url)
             latencies.append((time.perf_counter_ns() - started) / 1e6)
@@ -526,9 +604,16 @@ def main() -> int:
                 fresh=s.fresh,
                 threads=s.threads,
                 body=s.body,
+                h3=s.h3,
             )
             for s in SCENARIOS
         ]
+
+    h3_clients = {
+        adapter_cls.name
+        for adapter_cls in adapters
+        if _probe_h3(adapter_cls, origin)
+    }
 
     result: dict = {
         "meta": {
@@ -540,7 +625,12 @@ def main() -> int:
             "clients": [a.name for a in adapters],
             "versions": {},
             "repeat": repeat,
-            "origin": {"http": origin.http, "https": origin.https},
+            "origin": {
+                "http": origin.http,
+                "https": origin.https,
+                **({"h3": origin.h3} if origin.h3 else {}),
+            },
+            "h3_clients": [a.name for a in adapters if a.name in h3_clients],
         },
         "scenarios": {},
         "cold_start": {},
@@ -556,6 +646,8 @@ def main() -> int:
                 measure_cold_start(adapter_cls, origin, runs=3 if args.quick else 5), 1
             )
             for scenario in scenarios:
+                if scenario.h3 and adapter_cls.name not in h3_clients:
+                    continue
                 runs = [run_scenario(adapter_cls, scenario, origin) for _ in range(repeat)]
                 key = "mb_per_s" if "mb_per_s" in runs[0] else "rate"
                 runs.sort(key=lambda item: item[key])
