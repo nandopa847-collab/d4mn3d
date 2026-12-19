@@ -386,6 +386,12 @@ def _configure(lib: ctypes.CDLL) -> None:
         fn.argtypes = argtypes
         fn.restype = restype
 
+    # Optional fused request+meta export (newer bridges only).
+    if hasattr(lib, "damned_request_meta"):
+        fn = lib.damned_request_meta
+        fn.argtypes = [void_p, char_p, ctypes.POINTER(longlong)]
+        fn.restype = void_p
+
 
 def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.CDLL:
     """Load the native library and bind its symbols."""
@@ -471,6 +477,7 @@ class _Lib:
         self.path = _lib_path
         # Resolve the hot symbols once instead of paying CDLL.__getattr__ each call.
         self._fn_request = self.cdll.damned_request
+        self._fn_request_meta = getattr(self.cdll, "damned_request_meta", None)
         self._fn_response_meta = self.cdll.damned_response_meta
         self._fn_response_read = self.cdll.damned_response_read
         self._fn_response_close = self.cdll.damned_response_close
@@ -526,6 +533,41 @@ class _Lib:
                 message = self.last_error()
             raise error_from_payload(message, url=url or None)
         return response
+
+    def request_meta(
+        self, handle: int, raw: bytes, url: Any = ""
+    ) -> Tuple[Dict[str, Any], int, bytes]:
+        """Blocking request returning (meta, response_handle, inline_body).
+
+        Falls back to request_raw + response_meta when the loaded library
+        predates the fused export.
+        """
+
+        fn = self._fn_request_meta
+        if fn is None:
+            response = self.request_raw(handle, raw, url)
+            meta, prefix = self.response_meta(response)
+            return meta, response, prefix
+
+        total = ctypes.c_longlong(0)
+        pointer = fn(handle, raw, ctypes.byref(total))
+        if not pointer:
+            message = self.session_error(handle)
+            if not _has_error(message):
+                message = self.last_error()
+            raise error_from_payload(message, url=url or None)
+        try:
+            raw_bytes = self._string_at(pointer, int(total.value))
+        finally:
+            self._fn_free_string(pointer)
+        if len(raw_bytes) < 16:
+            raise DamnedError("damned_request_meta returned a short buffer")
+        meta_len = _U64.unpack_from(raw_bytes, 0)[0]
+        if 16 + meta_len > len(raw_bytes):
+            raise DamnedError("damned_request_meta returned a truncated buffer")
+        response_handle = _U64.unpack_from(raw_bytes, 8 + meta_len)[0]
+        meta = _decode_meta(raw_bytes, 8, 8 + meta_len)
+        return meta, int(response_handle), raw_bytes[16 + meta_len :]
 
     def request(self, handle: int, payload: Dict[str, Any]) -> int:
         return self.request_raw(handle, _encode_request(payload), payload.get("url"))

@@ -7,6 +7,7 @@ import "C"
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"strconv"
 	"sync"
@@ -195,6 +196,70 @@ func damned_session_id(s unsafe.Pointer) (out *C.char) {
 	return toCString(h.id)
 }
 
+// execRequest runs the blocking request and returns the response handle
+// wrapper plus its cleanup. errPayload is "" on success.
+func execRequest(h *sessionHandle, body bridgeRequestJSON) (*responseHandle, func(), string) {
+	req := body.Request
+	var upload *uploadHandle
+	if body.BodyUpload != "" {
+		id, perr := strconv.ParseUint(body.BodyUpload, 10, 64)
+		if perr != nil {
+			return nil, nil, errorJSON(errorKindUnknown, "damned_request: invalid body_upload handle", "")
+		}
+		u, ok := lookupHandle[*uploadHandle](ptrFromID(uintptr(id)))
+		if !ok || u == nil {
+			return nil, nil, errorJSON(errorKindUnknown, "damned_request: unknown body_upload handle", "")
+		}
+		upload = u
+		req.BodyStream = &uploadReader{h: upload}
+	}
+
+	ctx, cancelCleanup := h.beginCancel(req.CancelID)
+	var cleanups []func()
+	if upload != nil {
+		// The upload reader must stay open until the transport finishes the body;
+		// its ownership is transferred to the response handle.
+		cleanups = append(cleanups, upload.closeReader)
+	}
+	if cancelCleanup != nil {
+		cleanups = append(cleanups, cancelCleanup)
+	}
+	runCleanups := func() {
+		for _, fn := range cleanups {
+			if fn != nil {
+				fn()
+			}
+		}
+	}
+
+	resp, err := h.sess.DoContext(ctx, req)
+	if err != nil {
+		runCleanups()
+		return nil, nil, errJSON(err)
+	}
+	if resp == nil {
+		runCleanups()
+		return nil, nil, errorJSON(errorKindUnknown, "damned_request: core returned a nil response", "")
+	}
+
+	rh := newResponseHandle(resp, !req.Stream)
+	// Keep cancel_id and the upload reader until the response is closed.
+	rh.cleanup = runCleanups
+	return rh, runCleanups, ""
+}
+
+// parseRequestBody decodes the JSON payload shared by the request exports.
+func parseRequestBody(h *sessionHandle, requestJSON *C.char) (bridgeRequestJSON, string) {
+	if requestJSON == nil {
+		return bridgeRequestJSON{}, errorJSON(errorKindUnknown, "damned_request: nil request json", "")
+	}
+	var body bridgeRequestJSON
+	if err := json.Unmarshal([]byte(C.GoString(requestJSON)), &body); err != nil {
+		return bridgeRequestJSON{}, errorJSON(errorKindUnknown, "damned_request: invalid request json: "+err.Error(), "")
+	}
+	return body, ""
+}
+
 // damned_request performs a blocking request and returns a response handle.
 //
 //export damned_request
@@ -212,76 +277,73 @@ func damned_request(s unsafe.Pointer, requestJSON *C.char) (out unsafe.Pointer) 
 		h.setError(errorJSON(errorKindUnknown, "damned_request: invalid session handle", ""))
 		return nil
 	}
-	if requestJSON == nil {
-		h.setError(errorJSON(errorKindUnknown, "damned_request: nil request json", ""))
+	body, errPayload := parseRequestBody(h, requestJSON)
+	if errPayload != "" {
+		h.setError(errPayload)
 		return nil
 	}
 
-	var body bridgeRequestJSON
-	if err := json.Unmarshal([]byte(C.GoString(requestJSON)), &body); err != nil {
-		h.setError(errorJSON(errorKindUnknown, "damned_request: invalid request json: "+err.Error(), ""))
+	rh, _, errPayload := execRequest(h, body)
+	if errPayload != "" {
+		h.setError(errPayload)
 		return nil
 	}
-	req := body.Request
-	var upload *uploadHandle
-	if body.BodyUpload != "" {
-		id, perr := strconv.ParseUint(body.BodyUpload, 10, 64)
-		if perr != nil {
-			h.setError(errorJSON(errorKindUnknown, "damned_request: invalid body_upload handle", ""))
-			return nil
-		}
-		u, ok := lookupHandle[*uploadHandle](ptrFromID(uintptr(id)))
-		if !ok || u == nil {
-			h.setError(errorJSON(errorKindUnknown, "damned_request: unknown body_upload handle", ""))
-			return nil
-		}
-		upload = u
-		req.BodyStream = &uploadReader{h: upload}
-	}
+	return registerHandle(rh)
+}
 
-	ctx, cancelCleanup := h.beginCancel(req.CancelID)
-	var cleanups []func()
-	if upload != nil {
-		// The upload reader must stay open until the transport finishes the body;
-		// its ownership is transferred to the response handle.
-		cleanups = append(cleanups, upload.closeReader)
-	}
-	if cancelCleanup != nil {
-		cleanups = append(cleanups, cancelCleanup)
-	}
-	transferred := false
-	runCleanups := func() {
-		for _, fn := range cleanups {
-			if fn != nil {
-				fn()
-			}
-		}
+// damned_request_meta performs a blocking request and returns
+// [u64 metaLen][meta][u64 handle][body] in one allocation: the same
+// metadata blob as damned_response_meta, then the response handle id
+// (0 when the request failed) and any inline body prefix.
+//
+//export damned_request_meta
+func damned_request_meta(s unsafe.Pointer, requestJSON *C.char, total *C.longlong) (out *C.char) {
+	if total != nil {
+		*total = 0
 	}
 	defer func() {
-		if !transferred {
-			runCleanups()
+		if rec := recover(); rec != nil {
+			recordError(panicJSON("damned_request_meta", rec))
+			if total != nil {
+				*total = 0
+			}
+			out = nil
 		}
 	}()
 
-	resp, err := h.sess.DoContext(ctx, req)
-	if err != nil {
-		transferred = true
-		runCleanups()
-		h.setError(errJSON(err))
+	h, ok := lookupHandle[*sessionHandle](s)
+	if !ok || h == nil || h.sess == nil || total == nil {
 		return nil
 	}
-	if resp == nil {
-		transferred = true
-		runCleanups()
-		h.setError(errorJSON(errorKindUnknown, "damned_request: core returned a nil response", ""))
+	body, errPayload := parseRequestBody(h, requestJSON)
+	if errPayload != "" {
+		h.setError(errPayload)
 		return nil
 	}
 
-	rh := newResponseHandle(resp, !req.Stream)
-	// Keep cancel_id and the upload reader until the response is closed.
-	rh.cleanup = runCleanups
-	transferred = true
-	return registerHandle(rh)
+	rh, _, errPayload := execRequest(h, body)
+	if errPayload != "" {
+		h.setError(errPayload)
+		return nil
+	}
+
+	handleID := registerHandleID(rh)
+	meta, prefix := prepareResponseMeta(rh)
+
+	mbuf := meta.appendBinary(make([]byte, 0, 512+256))
+	raw := C.malloc(C.size_t(16 + len(mbuf) + len(prefix)))
+	if raw == nil {
+		releaseHandle(ptrFromID(handleID))
+		rh.cleanup()
+		return nil
+	}
+	dst := unsafe.Slice((*byte)(raw), 16+len(mbuf)+len(prefix))
+	binary.LittleEndian.PutUint64(dst[0:8], uint64(len(mbuf)))
+	copy(dst[8:8+len(mbuf)], mbuf)
+	binary.LittleEndian.PutUint64(dst[8+len(mbuf):16+len(mbuf)], uint64(handleID))
+	copy(dst[16+len(mbuf):], prefix)
+	*total = C.longlong(len(dst))
+	return (*C.char)(raw)
 }
 
 // requestJSON is the wire payload of damned_request.

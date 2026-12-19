@@ -205,6 +205,9 @@ char*  damned_session_id(void* s);                    // uuid corto, para debug
 
 void*  damned_request(void* s, const char* request_json); // NULL si error
 void   damned_request_cancel(void* s, const char* cancel_id); // aborta una petición en vuelo
+// Petición bloqueante + metadata en UNA travesía (opcional; libs viejas no la tienen):
+// [u64 len_meta][meta][u64 handle][cuerpo inline]. handle = id para response_read/close.
+char*  damned_request_meta(void* s, const char* request_json, long long* total);
 
 void*  damned_upload_new(void);                        // tubería de subida (lector nativo)
 long long damned_upload_write(void* u, const char* buf, long long len); // escritos o -1
@@ -243,9 +246,19 @@ implementa el puente y así debe esperarlo Python. Una cadena plana NO es válid
 cuando hay error. `damned_last_error` cubre el caso en que `damned_session_new`
 devuelve `NULL` (sin sesión no hay dónde consultar el error) y es global con mutex.
 
-### Metadata binaria: `damned_response_meta`
+### Metadata binaria: `damned_response_meta` y `damned_request_meta`
 
-Es el camino caliente de Python: devuelve estado, headers, URL final, protocolo,
+`damned_request_meta` es la variante fusionada para el camino caliente: ejecuta
+la petición bloqueante y devuelve en una sola reserva
+`[u64 len_meta][meta][u64 handle][cuerpo]` — la misma metadata binaria que
+`damned_response_meta`, seguida del id del handle de respuesta (para
+`damned_response_read`/`damned_response_close` cuando el cuerpo no cupo entero)
+y el prefijo de cuerpo inline. Si la petición falla devuelve `NULL` y el error
+queda en `damned_session_error`/`damned_last_error`, igual que `damned_request`.
+Python la usa solo en su fast path y hace fallback a `damned_request` +
+`damned_response_meta` con librerías antiguas.
+
+`damned_response_meta` es el camino caliente de Python: devuelve estado, headers, URL final, protocolo,
 `ConnInfo` y —si el cuerpo entero cupo— el propio cuerpo, en **una** reserva y
 **una** travesía de la ABI. `damned_response_status/headers/url/proto/conn` siguen
 existiendo para quien prefiera ir campo a campo (y para el modo streaming).

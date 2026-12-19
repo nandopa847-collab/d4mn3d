@@ -1411,16 +1411,18 @@ class Session:
 
             try:
                 if raw_payload is not None:
-                    handle = self._lib.request_raw(native_handle, raw_payload, url)
+                    # Fused path: request + metadata + inline body, one FFI call.
+                    meta, handle, prefix = self._lib.request_meta(
+                        native_handle, raw_payload, url
+                    )
                 else:
                     assert payload is not None
                     handle = self._lib.request(native_handle, payload)
-                if upload_handle is not None:
-                    upload_handed_off = True
-                if run is not None:
-                    run.finish(1.0)
-
-                meta, prefix = self._lib.response_meta(handle)
+                    if upload_handle is not None:
+                        upload_handed_off = True
+                    if run is not None:
+                        run.finish(1.0)
+                    meta, prefix = self._lib.response_meta(handle)
                 error = meta.get("error")
                 if error:
                     raise error_from_payload(str(error))

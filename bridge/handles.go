@@ -17,11 +17,16 @@ func ptrFromID(id uintptr) unsafe.Pointer {
 	return *(*unsafe.Pointer)(unsafe.Pointer(&id))
 }
 
-// registerHandle stores v and returns its id as an opaque C pointer.
-func registerHandle(v any) unsafe.Pointer {
+// registerHandleID stores v and returns its numeric id.
+func registerHandleID(v any) uintptr {
 	id := atomic.AddUintptr(&handleSeq, 1)
 	handles.Store(id, v)
-	return ptrFromID(id)
+	return id
+}
+
+// registerHandle stores v and returns its id as an opaque C pointer.
+func registerHandle(v any) unsafe.Pointer {
+	return ptrFromID(registerHandleID(v))
 }
 
 // lookupHandle resolves an id to its value, with the expected Go type.
