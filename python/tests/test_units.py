@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import struct
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -28,6 +30,7 @@ from damned.exceptions import (
 from damned.models import CaseInsensitiveHeaders, Response
 from damned.session import (
     CookieJar,
+    Session,
     _apply_params,
     _CancelScope,
     _encode_body,
@@ -504,3 +507,87 @@ def test_cancel_scope_cancels_active_handles_once() -> None:
     assert scope.register(lib, 42, "id-2") is False
     scope.cancel()
     assert lib.calls == [(42, "id-1")]
+
+
+def _bare_session(**overrides):
+    """Session shell with only the proxy-tracking attributes set."""
+    session = Session.__new__(Session)
+    session._proxy_lock = threading.Lock()
+    session._proxy_index = 0
+    session.proxy_failover = True
+    session.proxy_cooldown = 60.0
+    session.proxy_fail_threshold = 2
+    session._proxy_health = {}
+    for key, value in overrides.items():
+        setattr(session, key, value)
+    return session
+
+
+def test_proxy_failover_skips_cooled_down_proxy() -> None:
+    session = _bare_session()
+    proxies = ["http://a:1", "http://b:2"]
+
+    # Round-robin before any failure.
+    assert session._rotate_proxy(proxies) == "http://a:1"
+    assert session._rotate_proxy(proxies) == "http://b:2"
+
+    # One failure is below the threshold: still eligible.
+    session._note_proxy_result("http://a:1", False)
+    assert session._proxy_available("http://a:1", time.monotonic())
+
+    # Second consecutive failure puts it in cooldown.
+    session._note_proxy_result("http://a:1", False)
+    assert not session._proxy_available("http://a:1", time.monotonic())
+
+    picks = {session._rotate_proxy(proxies) for _ in range(6)}
+    assert picks == {"http://b:2"}
+
+    # Cooldown expiry makes it eligible again.
+    session._proxy_health["http://a:1"]["until"] = time.monotonic() - 1
+    picks = {session._rotate_proxy(proxies) for _ in range(6)}
+    assert picks == set(proxies)
+
+
+def test_proxy_failover_success_resets_failures() -> None:
+    session = _bare_session(proxy_fail_threshold=3)
+    session._note_proxy_result("http://a:1", False)
+    session._note_proxy_result("http://a:1", False)
+    session._note_proxy_result("http://a:1", True)
+    assert session._proxy_health["http://a:1"]["fails"] == 0
+    session._note_proxy_result("http://a:1", False)
+    assert session._proxy_available("http://a:1", time.monotonic())
+
+
+def test_proxy_failover_all_cooling_still_returns_proxy() -> None:
+    session = _bare_session(proxy_cooldown=3600)
+    for proxy in ("http://a:1", "http://b:2"):
+        for _ in range(2):
+            session._note_proxy_result(proxy, False)
+    # Both in cooldown: rotation must not block or return empty.
+    for _ in range(4):
+        assert session._rotate_proxy(["http://a:1", "http://b:2"]) in {
+            "http://a:1",
+            "http://b:2",
+        }
+
+
+def test_proxy_failover_disabled_keeps_round_robin() -> None:
+    session = _bare_session(proxy_failover=False)
+    for _ in range(2):
+        session._note_proxy_result("http://a:1", False)
+    assert session._proxy_health == {}
+    picks = [session._rotate_proxy(["http://a:1", "http://b:2"]) for _ in range(4)]
+    assert picks == [
+        "http://a:1",
+        "http://b:2",
+        "http://a:1",
+        "http://b:2",
+    ]
+
+
+def test_proxy_health_snapshot() -> None:
+    session = _bare_session()
+    session._note_proxy_result("http://a:1", False)
+    health = session.proxy_health()
+    assert health["http://a:1"]["fails"] == 1
+    assert health["http://a:1"]["cooldown_remaining"] == 0.0

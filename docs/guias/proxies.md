@@ -18,6 +18,23 @@ with Session(
 
 También se pueden pasar `proxy=` o `proxies=` por petición y en `websocket()`. En un mapa `proxies=`, la clave `https` cubre también `wss://` y la clave `http` cubre `ws://`.
 
+## Failover y salud del proxy
+
+Cuando `proxy=` recibe una lista, la sesión lleva un health-check por URL: tras `proxy_fail_threshold` fallos consecutivos de proxy (`DamnedProxyError`/`DamnedConnectError`) el proxy entra en cooldown durante `proxy_cooldown` segundos y la rotación lo salta. Si todos los proxies están en cooldown se usan igualmente, así que nunca se bloquea una petición por el tracker. Un exito reinicia el contador.
+
+```python
+with Session(
+    impersonate="chrome_155",
+    proxy=["http://a:8080", "http://b:8080", "http://c:8080"],
+    proxy_fail_threshold=2,   # fallos seguidos antes del cooldown
+    proxy_cooldown=60.0,      # segundos fuera de rotación
+    proxy_failover=True,      # False desactiva el health-check
+) as s:
+    ...
+
+s.proxy_health()  # {"http://a:8080": {"fails": 1, "cooldown_remaining": 0.0}, ...}
+```
+
 ## Esquemas
 
 | Esquema | Uso |

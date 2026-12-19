@@ -22,6 +22,7 @@ from .exceptions import (
     DamnedCancelled,
     DamnedConnectError,
     DamnedError,
+    DamnedProxyError,
     DamnedRedirectError,
     DamnedTimeout,
     error_from_payload,
@@ -708,6 +709,12 @@ class Session:
         self.proxies = kwargs.pop("proxies", None)
         self._proxy_lock = threading.Lock()
         self._proxy_index = 0
+        self.proxy_failover = bool(kwargs.pop("proxy_failover", True))
+        self.proxy_cooldown = max(0.0, float(kwargs.pop("proxy_cooldown", 60.0)))
+        self.proxy_fail_threshold = max(
+            1, int(kwargs.pop("proxy_fail_threshold", 2) or 2)
+        )
+        self._proxy_health: Dict[str, Dict[str, float]] = {}
         self.max_redirects = int(kwargs.pop("max_redirects", 10))
         self.retries = int(kwargs.pop("retries", 0) or 0)
         self.retry_delay = kwargs.pop("retry_delay", None)
@@ -776,18 +783,63 @@ class Session:
         self._handle = self._lib.session_new(config)
 
     # -- proxies ------------------------------------------------------
+    def _proxy_available(self, url: str, now: float) -> bool:
+        state = self._proxy_health.get(url)
+        return state is None or state["until"] <= now
+
     def _rotate_proxy(self, value: Any) -> str:
-        """Resolve a proxy from a string or round-robin sequence."""
+        """Resolve a proxy from a string or round-robin sequence.
+
+        With proxy_failover enabled, proxies in cooldown after repeated
+        failures are skipped; if every candidate is cooling down they are
+        all eligible again so requests are never blocked by the tracker.
+        """
 
         if isinstance(value, (list, tuple)):
             choices = [str(item) for item in value if item]
             if not choices:
                 return ""
+            now = time.monotonic()
             with self._proxy_lock:
+                if self.proxy_failover:
+                    healthy = [
+                        choice
+                        for choice in choices
+                        if self._proxy_available(choice, now)
+                    ]
+                    if healthy:
+                        choices = healthy
                 choice = choices[self._proxy_index % len(choices)]
                 self._proxy_index += 1
             return choice
         return str(value or "")
+
+    def _note_proxy_result(self, proxy: Optional[str], ok: bool) -> None:
+        if not proxy or not self.proxy_failover:
+            return
+        with self._proxy_lock:
+            state = self._proxy_health.setdefault(proxy, {"fails": 0, "until": 0.0})
+            if ok:
+                state["fails"] = 0
+                state["until"] = 0.0
+                return
+            state["fails"] += 1
+            if state["fails"] >= self.proxy_fail_threshold:
+                state["until"] = time.monotonic() + self.proxy_cooldown
+                state["fails"] = 0
+
+    def proxy_health(self) -> Dict[str, Dict[str, float]]:
+        """Snapshot of per-proxy failure tracking (cooldown remaining, fails)."""
+
+        now = time.monotonic()
+        with self._proxy_lock:
+            return {
+                url: {
+                    "fails": state["fails"],
+                    "cooldown_remaining": max(0.0, state["until"] - now),
+                }
+                for url, state in self._proxy_health.items()
+            }
 
     def _proxy_for_url(
         self,
@@ -1357,20 +1409,26 @@ class Session:
                 if stream_body.content_length is not None:
                     payload["content_length"] = int(stream_body.content_length)
 
-            if raw_payload is not None:
-                handle = self._lib.request_raw(native_handle, raw_payload, url)
-            else:
-                assert payload is not None
-                handle = self._lib.request(native_handle, payload)
-            if upload_handle is not None:
-                upload_handed_off = True
-            if run is not None:
-                run.finish(1.0)
+            try:
+                if raw_payload is not None:
+                    handle = self._lib.request_raw(native_handle, raw_payload, url)
+                else:
+                    assert payload is not None
+                    handle = self._lib.request(native_handle, payload)
+                if upload_handle is not None:
+                    upload_handed_off = True
+                if run is not None:
+                    run.finish(1.0)
 
-            meta, prefix = self._lib.response_meta(handle)
-            error = meta.get("error")
-            if error:
-                raise error_from_payload(str(error))
+                meta, prefix = self._lib.response_meta(handle)
+                error = meta.get("error")
+                if error:
+                    raise error_from_payload(str(error))
+            except DamnedError as exc:
+                if isinstance(exc, (DamnedProxyError, DamnedConnectError)):
+                    self._note_proxy_result(proxy, False)
+                raise
+            self._note_proxy_result(proxy, True)
             status = int(meta.get("status") or 0)
             raw_headers = meta.get("headers") or []
             final_url = meta.get("url") or url
