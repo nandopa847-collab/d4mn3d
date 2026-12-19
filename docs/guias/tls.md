@@ -42,7 +42,7 @@ with Session(
 
 ### Rechazo y reintento
 
-Si el servidor rechaza ECH, el cliente reintenta una vez con la `RetryConfigList` que haya enviado el servidor si es válida. Si no hay config de reintento válida, conecta sin ECH para no romper la petición. Las conexiones con ECH no usan la cache de reanudación TLS.
+Si el servidor rechaza ECH, el cliente reintenta una vez con la `RetryConfigList` que haya enviado el servidor si es válida. Si no hay config de reintento válida, conecta sin ECH para no romper la petición. La reanudación TLS funciona también con ECH: el PSK viaja dentro del ClientHelloInner y la segunda conexión con ECH reanuda (`conn_info["resumed"]` es `True`) en HTTP/1.1, HTTP/2 y HTTP/3.
 
 `Doh` y la cache de ECH son por sesión. Un host que no publica ECH o responde sin claves simplemente sigue con handshake plano y `conn_info["ech"]` queda en `False`.
 

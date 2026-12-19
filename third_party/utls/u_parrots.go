@@ -3661,7 +3661,17 @@ func (uconn *UConn) ApplyPreset(p *ClientHelloSpec) error {
 
 	// Add PSK extension if not specified in the spec.
 	if uconn.config.AlwaysIncludePSK {
+		// With ECH configured, SetTLSVers leaves config.MaxVersion unset, so
+		// also look at the versions negotiated for the handshake.
 		supportsPSK := uconn.config.MaxVersion >= VersionTLS13
+		if !supportsPSK {
+			for _, v := range uconn.HandshakeState.Hello.SupportedVersions {
+				if v >= VersionTLS13 && !isGREASEUint16(v) {
+					supportsPSK = true
+					break
+				}
+			}
+		}
 		if supportsPSK {
 			hasPskExt := false
 			for _, ext := range p.Extensions {

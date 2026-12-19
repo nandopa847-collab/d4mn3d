@@ -228,6 +228,15 @@ func (s *sessionController) updateBinders() {
 	s.pskExtension.PatchBuiltHello(s.uconnRef.HandshakeState.Hello)
 }
 
+// setECHBinders mirrors binders computed inside the sealed ClientHelloInner to
+// the PSK extension. The outer hello is not patched.
+func (s *sessionController) setECHBinders(binders [][]byte) {
+	if s.pskExtension == nil || len(binders) == 0 {
+		return
+	}
+	setPSKBinders(s.pskExtension, binders)
+}
+
 func (s *sessionController) overrideExtension(extension Initializable, override func(), initializedState sessionControllerState) error {
 	panicOnNil("overrideExtension", extension)
 	s.assertNotLocked("overrideExtension")

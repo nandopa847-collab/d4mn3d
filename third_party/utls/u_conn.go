@@ -201,7 +201,14 @@ func (uconn *UConn) uLoadSession() error {
 func (uconn *UConn) uApplyPatch() {
 	helloLen := len(uconn.HandshakeState.Hello.Raw)
 	if uconn.sessionController.shouldUpdateBinders() {
-		uconn.sessionController.updateBinders()
+		if len(uconn.config.EncryptedClientHelloConfigList) > 0 && uconn.echCtx != nil && uconn.echCtx.innerHello != nil {
+			// The binders already live inside the sealed ClientHelloInner;
+			// mirror them to the PSK extension instead of patching the outer
+			// hello, which carries no PSK.
+			uconn.sessionController.setECHBinders(uconn.echCtx.innerHello.pskBinders)
+		} else {
+			uconn.sessionController.updateBinders()
+		}
 		uconn.sessionController.setPskToUConn()
 	}
 	uAssert(helloLen == len(uconn.HandshakeState.Hello.Raw), "tls: uApplyPatch Failed: the patch should never change the length of the marshaled clientHello")
@@ -527,6 +534,69 @@ func (uconn *UConn) extensionsList() []uint16 {
 	return outerExts
 }
 
+// echPSKExtension returns the initialized pre_shared_key extension, if any.
+func (uconn *UConn) echPSKExtension() PreSharedKeyExtension {
+	for _, ext := range uconn.Extensions {
+		if psk, ok := ext.(PreSharedKeyExtension); ok && psk.Len() > 0 {
+			return psk
+		}
+	}
+	return nil
+}
+
+// echPSKBinders computes the PSK binders for ClientHelloInner. The server
+// reconstructs the inner ClientHello from its compressed form, so the binder
+// transcript is the reconstructed inner hello without its binders. On a
+// HelloRetryRequest ech.innerTranscript already holds the message_hash(CH1) and
+// HRR prefix.
+func (uconn *UConn) echPSKBinders(inner *clientHelloMsg, ech *echClientContext, serializedOuter, encodedInner []byte) ([][]byte, error) {
+	if len(inner.pskIdentities) == 0 {
+		return nil, nil
+	}
+	psk := uconn.echPSKExtension()
+	if psk == nil {
+		return nil, errors.New("tls: ECH inner ClientHello has a PSK without a pre_shared_key extension")
+	}
+	common := psk.GetPreSharedKeyCommon()
+	if common.Session == nil {
+		return nil, errors.New("tls: ECH PSK extension has no session")
+	}
+	suite := cipherSuiteTLS13ByID(common.Session.cipherSuite)
+	if suite == nil {
+		return nil, errors.New("tls: ECH PSK session has an unknown cipher suite")
+	}
+
+	outer := &clientHelloMsg{}
+	if !outer.unmarshal(serializedOuter) {
+		return nil, errors.New("tls: failed to parse the outer ClientHello")
+	}
+	decoded, err := decodeInnerClientHello(outer, encodedInner)
+	if err != nil {
+		return nil, err
+	}
+	withoutBinders, err := decoded.marshalWithoutBinders()
+	if err != nil {
+		return nil, err
+	}
+
+	var transcript hash.Hash
+	if ech.innerTranscript != nil {
+		transcript = cloneHash(ech.innerTranscript, suite.hash)
+		if transcript == nil {
+			return nil, errors.New("tls: failed to clone the ECH inner transcript")
+		}
+	} else {
+		transcript = suite.hash.New()
+	}
+	transcript.Write(withoutBinders)
+
+	binders := make([][]byte, len(inner.pskIdentities))
+	for i := range binders {
+		binders[i] = suite.finishedHash(common.BinderKey, transcript)
+	}
+	return binders, nil
+}
+
 func (uconn *UConn) computeAndUpdateOuterECHExtension(inner *clientHelloMsg, ech *echClientContext, useKey bool) error {
 	// This function is mostly copied from
 	// https://github.com/bogdanfinn/utls/blob/e430876b1d82fdf582efc57f3992d448e7ab3d8a/ech.go#L408
@@ -567,6 +637,22 @@ func (uconn *UConn) computeAndUpdateOuterECHExtension(inner *clientHelloMsg, ech
 	}
 
 	serializedOuter := uconn.HandshakeState.Hello.Raw
+	if len(inner.pskIdentities) > 0 {
+		binders, err := uconn.echPSKBinders(inner, ech, serializedOuter, encodedInner)
+		if err != nil {
+			return err
+		}
+		inner.pskBinders = binders
+		setPSKBinders(uconn.echPSKExtension(), binders)
+		// Binders have the same length as their placeholders, so the encoded
+		// inner length (and the outer padding) does not change.
+		encodedInner, err = encodeInnerClientHelloReorderOuterExts(inner, int(ech.config.MaxNameLength), uconn.extensionsList())
+		if err != nil {
+			return err
+		}
+		ech.encodedInner = bytes.Clone(encodedInner)
+	}
+
 	serializedOuter = serializedOuter[4:]
 	encryptedInner, err := ech.hpkeContext.Seal(serializedOuter, encodedInner)
 	if err != nil {
@@ -591,15 +677,6 @@ func (uconn *UConn) computeAndUpdateOuterECHExtension(inner *clientHelloMsg, ech
 
 func (uconn *UConn) MarshalClientHello() error {
 	if len(uconn.config.EncryptedClientHelloConfigList) > 0 {
-		// Real PSKs must only appear in ClientHelloInner. The custom PSK
-		// controller patches binders in the outer hello, so reject this
-		// combination until it supports the inner transcript. GREASE ECH
-		// does not enter this path and can still be combined with PSK.
-		for _, ext := range uconn.Extensions {
-			if psk, ok := ext.(PreSharedKeyExtension); ok && psk.Len() > 0 {
-				return errors.New("tls: PSK resumption with a custom ECH ClientHello is not supported")
-			}
-		}
 		inner, _, ech, err := uconn.makeClientHello()
 		if err != nil {
 			return err
@@ -610,6 +687,31 @@ func (uconn *UConn) MarshalClientHello() error {
 		inner.supportedSignatureAlgorithms = uconn.HandshakeState.Hello.SupportedSignatureAlgorithms
 		inner.sessionId = uconn.HandshakeState.Hello.SessionId
 		inner.supportedCurves = uconn.HandshakeState.Hello.SupportedCurves
+
+		// psk_key_exchange_modes travels inside the inner hello so servers
+		// keep issuing session tickets on ECH connections.
+		if modes := uconn.HandshakeState.Hello.PskModes; len(modes) > 0 {
+			inner.pskModes = append([]uint8(nil), modes...)
+		}
+
+		// The PSK (and early_data) only travel inside the encrypted
+		// ClientHelloInner. The outer ClientHello omits the pre_shared_key
+		// extension entirely.
+		if psk := uconn.echPSKExtension(); psk != nil {
+			common := psk.GetPreSharedKeyCommon()
+			inner.pskIdentities = make([]pskIdentity, len(common.Identities))
+			for i, id := range common.Identities {
+				inner.pskIdentities[i] = pskIdentity{label: id.Label, obfuscatedTicketAge: id.ObfuscatedTicketAge}
+			}
+			inner.pskBinders = make([][]byte, len(common.Binders))
+			for i, binder := range common.Binders {
+				inner.pskBinders[i] = make([]byte, len(binder))
+			}
+			if len(inner.pskModes) == 0 {
+				inner.pskModes = []uint8{pskModeDHE}
+			}
+			inner.earlyData = uconn.HandshakeState.Hello.EarlyData
+		}
 
 		ech.innerHello = inner
 
@@ -639,7 +741,15 @@ func (uconn *UConn) MarshalClientHelloNoECH() error {
 
 	extensionsLen := 0
 	var paddingExt *UtlsPaddingExtension // reference to padding extension, if present
+	// The outer ClientHello of a real ECH handshake must not carry the
+	// pre_shared_key extension: the PSK only lives in ClientHelloInner.
+	omitPSK := len(uconn.config.EncryptedClientHelloConfigList) > 0
 	for _, ext := range uconn.Extensions {
+		if omitPSK {
+			if _, ok := ext.(PreSharedKeyExtension); ok {
+				continue
+			}
+		}
 		if pe, ok := ext.(*UtlsPaddingExtension); !ok {
 			// If not padding - just add length of extension to total length
 			extensionsLen += ext.Len()
@@ -690,6 +800,11 @@ func (uconn *UConn) MarshalClientHelloNoECH() error {
 	if len(uconn.Extensions) > 0 {
 		binary.Write(bufferedWriter, binary.BigEndian, uint16(extensionsLen))
 		for _, ext := range uconn.Extensions {
+			if omitPSK {
+				if _, ok := ext.(PreSharedKeyExtension); ok {
+					continue
+				}
+			}
 			if _, err := bufferedWriter.ReadFrom(ext); err != nil {
 				return err
 			}

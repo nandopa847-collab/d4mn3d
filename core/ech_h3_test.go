@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net"
 	"sync"
 	"testing"
@@ -110,6 +111,51 @@ func TestECHHTTP3Handshake(t *testing.T) {
 			}
 			if names := srv.serverNames(); len(names) != 1 || names[0] != "localhost" {
 				t.Fatalf("server names = %q, want [localhost]", names)
+			}
+		})
+	}
+}
+
+func TestECHHTTP3Resumption(t *testing.T) {
+	for _, profile := range []string{"chrome_155", "firefox_155"} {
+		t.Run(profile, func(t *testing.T) {
+			certPEM, keyPEM, caPath := makeTestCert(t)
+			cfg, list, priv := makeECHConfig(t, "public.example")
+			srv := newH3ECHTestServer(t, certPEM, keyPEM, []utls.EncryptedClientHelloKey{
+				{Config: cfg, PrivateKey: priv},
+			})
+			s := newECHH3Session(t, profile, base64.StdEncoding.EncodeToString(list), caPath)
+
+			get := func() *Response {
+				t.Helper()
+				resp, err := s.Do(Request{Method: "GET", URL: srv.url("/resume")})
+				if err != nil {
+					t.Fatalf("Do: %v", err)
+				}
+				body, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.Status != 200 || string(body) != "ok" {
+					t.Fatalf("GET -> %d %q", resp.Status, body)
+				}
+				if !resp.ConnInfo.ECH {
+					t.Fatal("HTTP/3 connection did not report ECH")
+				}
+				if resp.ConnInfo.ALPN != "h3" || resp.ConnInfo.TLSVersion != "TLS 1.3" {
+					t.Fatalf("conn info = %+v", resp.ConnInfo)
+				}
+				return resp
+			}
+
+			if get().ConnInfo.Resumed {
+				t.Fatal("first ECH HTTP/3 connection unexpectedly resumed")
+			}
+			_ = s.h3.Close()
+			s.h3Dialer.closeAll()
+			if err := s.buildH3Transport(); err != nil {
+				t.Fatalf("rebuild h3 transport: %v", err)
+			}
+			if !get().ConnInfo.Resumed {
+				t.Fatal("second ECH HTTP/3 connection did not resume")
 			}
 		})
 	}

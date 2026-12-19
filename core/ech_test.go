@@ -407,6 +407,38 @@ func TestECHHandshakeLocal(t *testing.T) {
 	}
 }
 
+func TestECHResumption(t *testing.T) {
+	for _, profile := range []string{"chrome_155", "firefox_155"} {
+		t.Run(profile, func(t *testing.T) {
+			certPEM, keyPEM, caPath := makeTestCert(t)
+			cfg, list, priv := makeECHConfig(t, "public.example")
+			srv := startECHTestServer(t, certPEM, keyPEM, []utls.EncryptedClientHelloKey{
+				{Config: cfg, PrivateKey: priv},
+			})
+			s := newECHTestSession(t, profile, "https://127.0.0.1:1/unused", caPath, base64.StdEncoding.EncodeToString(list))
+
+			first := doGET(t, s, "https://localhost:"+srv.port()+"/")
+			if !first.ConnInfo.ECH {
+				t.Fatal("first connection did not report ECH")
+			}
+			if first.ConnInfo.Resumed {
+				t.Fatal("first ECH connection unexpectedly resumed")
+			}
+
+			second := doGET(t, s, "https://localhost:"+srv.port()+"/")
+			if !second.ConnInfo.ECH {
+				t.Fatal("second connection did not report ECH")
+			}
+			if !second.ConnInfo.Resumed {
+				t.Fatal("second ECH connection did not resume")
+			}
+			if names := srv.serverNames(); len(names) != 2 || names[0] != "localhost" || names[1] != "localhost" {
+				t.Fatalf("server names = %q, want two inner handshakes", names)
+			}
+		})
+	}
+}
+
 func TestECHExplicitConfigSkipsDoH(t *testing.T) {
 	certPEM, keyPEM, caPath := makeTestCert(t)
 	cfg, list, priv := makeECHConfig(t, "public.example")

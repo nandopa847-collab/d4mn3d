@@ -440,6 +440,20 @@ func (hs *clientHandshakeStateTLS13) processHelloRetryRequest() error {
 							// Graceful degradation: clear PSK and continue without resumption.
 							hs.uconn.HandshakeState.Hello.PskIdentities = nil
 							hs.uconn.HandshakeState.Hello.PskBinders = nil
+							if isInnerHello {
+								hello.pskIdentities = nil
+								hello.pskBinders = nil
+								hello.pskModes = nil
+							}
+						} else if isInnerHello {
+							// ECH: binders are recomputed over the inner
+							// ClientHello by computeAndUpdateOuterECHExtension
+							// below; mirror the updated identity only.
+							identities := psk.GetPreSharedKeyCommon().Identities
+							for i := 0; i < len(hello.pskIdentities) && i < len(identities); i++ {
+								hello.pskIdentities[i].label = identities[i].Label
+								hello.pskIdentities[i].obfuscatedTicketAge = identities[i].ObfuscatedTicketAge
+							}
 						} else {
 							psk.PatchBuiltHello(hs.uconn.HandshakeState.Hello)
 						}

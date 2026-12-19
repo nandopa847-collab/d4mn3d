@@ -91,8 +91,8 @@ func (s *Session) echConfigFor(ctx context.Context, host string) []byte {
 
 func dnsQueryHost(host string) (string, error) {
 	host = strings.TrimSuffix(strings.TrimSpace(host), ".")
-	if host == "" {
-		return "", errors.New("empty host")
+	if host == "" || strings.HasSuffix(host, ".") {
+		return "", errors.New("invalid host")
 	}
 	ascii := true
 	for i := 0; i < len(host); i++ {

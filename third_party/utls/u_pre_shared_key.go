@@ -269,6 +269,22 @@ func (e *UtlsPreSharedKeyExtension) SetOmitEmptyPsk(val bool) {
 	e.OmitEmptyPsk = val
 }
 
+// setPskBinders replaces the binders without touching identities or lengths.
+func (e *UtlsPreSharedKeyExtension) setPskBinders(binders [][]byte) {
+	e.Binders = binders
+}
+
+// setPSKBinders mirrors binders computed inside ClientHelloInner to the
+// pre_shared_key extension owned by the session controller.
+func setPSKBinders(psk PreSharedKeyExtension, binders [][]byte) {
+	if psk == nil || len(binders) == 0 {
+		return
+	}
+	if setter, ok := psk.(interface{ setPskBinders([][]byte) }); ok {
+		setter.setPskBinders(binders)
+	}
+}
+
 func (e *UtlsPreSharedKeyExtension) Read(b []byte) (int, error) {
 	if !e.OmitEmptyPsk && e.Len() == 0 {
 		return 0, ErrEmptyPsk

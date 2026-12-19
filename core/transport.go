@@ -192,11 +192,7 @@ func (s *Session) handshakeTLS(ctx context.Context, network, addr, host string, 
 		AlwaysIncludePSK:   true,
 	}
 	if len(echCfg) > 0 {
-		// Custom ECH ClientHellos cannot carry a resumption PSK.
 		cfg.EncryptedClientHelloConfigList = echCfg
-		cfg.ClientSessionCache = nil
-		cfg.OmitEmptyPsk = false
-		cfg.AlwaysIncludePSK = false
 	}
 	conn := utls.UClient(raw, cfg, s.profile.ClientHello, s.profile.ShuffleExtensions, forceHTTP1, true)
 	if err := conn.HandshakeContext(ctx); err != nil {
