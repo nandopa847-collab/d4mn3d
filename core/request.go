@@ -211,7 +211,7 @@ func (s *Session) DoContext(parent context.Context, req Request) (resp *Response
 	}
 
 	ci := connInfo(hresp.TLS)
-	if ci.TLSVersion == "" {
+	if ci.TLSVersion == "" && parsed.Scheme == "https" {
 		if st, ok := s.connState(parsed.Hostname()); ok {
 			ci = connInfo(&st)
 		}
@@ -230,6 +230,9 @@ func (s *Session) DoContext(parent context.Context, req Request) (resp *Response
 }
 
 func (s *Session) requestMode(v string) string {
+	if v == "" {
+		return s.mode
+	}
 	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "1.1", "http/1.1", "http1", "h1":
 		return "1.1"
@@ -248,11 +251,13 @@ func (s *Session) requestMode(v string) string {
 
 // headerPlan is a per-session, read-only view of the profile's default headers.
 type headerPlan struct {
-	order    []string            // canonical order, lower-case
-	extra    []string            // default headers that headerOrder does not list
-	defaults map[string][]string // lower-case name -> value
-	canon    map[string]string   // lower-case name -> canonical form
-	pseudo   []string            // HTTP/2 pseudo-header order, if any
+	order         []string            // canonical order, lower-case
+	extra         []string            // default headers that headerOrder does not list
+	defaults      map[string][]string // lower-case name -> value
+	canon         map[string]string   // lower-case name -> canonical form
+	pseudo        []string            // HTTP/2 pseudo-header order, if any
+	template      fhttp.Header        // headers for a request without overrides
+	templateOrder []string            // header order matching template
 }
 
 func buildHeaderPlan(profile *Profile, order []string, defaults [][2]string) *headerPlan {
@@ -293,6 +298,24 @@ func buildHeaderPlan(profile *Profile, order []string, defaults [][2]string) *he
 	if profile != nil && profile.HTTP2 != nil && len(profile.HTTP2.PseudoOrder) > 0 {
 		p.pseudo = append([]string(nil), profile.HTTP2.PseudoOrder...)
 	}
+	p.template = make(fhttp.Header, len(p.defaults)+2)
+	p.templateOrder = make([]string, 0, len(p.order)+len(p.extra))
+	for _, name := range p.order {
+		vals, ok := p.defaults[name]
+		if !ok {
+			continue
+		}
+		p.template[p.canon[name]] = vals
+		p.templateOrder = append(p.templateOrder, name)
+	}
+	for _, name := range p.extra {
+		canon := p.canon[name]
+		if _, ok := p.template[canon]; ok {
+			continue
+		}
+		p.template[canon] = p.defaults[name]
+		p.templateOrder = append(p.templateOrder, name)
+	}
 	return p
 }
 
@@ -332,6 +355,20 @@ func (s *Session) planForMode(mode string) *headerPlan {
 
 func (s *Session) applyHeadersFor(freq *fhttp.Request, headers [][2]string, omit []string, mode string, hints map[string]string, disableLowHints bool) {
 	plan := s.planForMode(mode)
+	if plan != nil && len(headers) == 0 && len(omit) == 0 && len(hints) == 0 && !disableLowHints {
+		hdr := make(fhttp.Header, len(plan.template)+2)
+		for name, vals := range plan.template {
+			hdr[name] = vals
+		}
+		order := make([]string, len(plan.templateOrder), len(plan.templateOrder)+1)
+		copy(order, plan.templateOrder)
+		hdr[fhttp.HeaderOrderKey] = order
+		if len(plan.pseudo) > 0 {
+			hdr[fhttp.PHeaderOrderKey] = plan.pseudo
+		}
+		freq.Header = hdr
+		return
+	}
 	if disableLowHints {
 		omit = append(append([]string(nil), omit...), "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform")
 	}
@@ -459,11 +496,16 @@ func canonHeader(name string) string {
 }
 
 func headerGet(h fhttp.Header, name string) string {
-	if v := h.Get(name); v != "" {
-		return v
+	if v := h[canonHeader(name)]; len(v) > 0 {
+		return v[0]
 	}
-	if v := h.Get(strings.ToLower(name)); v != "" {
-		return v
+	if v := h[name]; len(v) > 0 {
+		return v[0]
+	}
+	for key, values := range h {
+		if strings.EqualFold(key, name) && len(values) > 0 {
+			return values[0]
+		}
 	}
 	return ""
 }
@@ -565,6 +607,9 @@ func (m *multiCloser) Close() error {
 
 // decodeBody applies content-encoding decoders in reverse order.
 func decodeBody(body io.ReadCloser, encoding string) (io.ReadCloser, string) {
+	if encoding == "" {
+		return body, ""
+	}
 	var encs []string
 	for _, part := range strings.Split(encoding, ",") {
 		part = strings.ToLower(strings.TrimSpace(part))

@@ -197,6 +197,14 @@ func originKey(u *url.URL) string {
 }
 
 func responseHeaderValues(h fhttp.Header, name string) []string {
+	// Las respuestas HTTP/1.1 usan claves canónicas y las HTTP/2 minúsculas;
+	// probar ambas evita recorrer el mapa en el caso habitual.
+	if values, ok := h[canonHeader(name)]; ok {
+		return values
+	}
+	if values, ok := h[name]; ok {
+		return values
+	}
 	var out []string
 	for key, values := range h {
 		if strings.EqualFold(key, name) {
@@ -207,12 +215,12 @@ func responseHeaderValues(h fhttp.Header, name string) []string {
 }
 
 func (s *Session) recordAcceptCH(u *url.URL, h fhttp.Header) {
-	key := originKey(u)
-	if key == "" {
+	values := responseHeaderValues(h, "accept-ch")
+	if len(values) == 0 {
 		return
 	}
 	var tokens []string
-	for _, value := range responseHeaderValues(h, "accept-ch") {
+	for _, value := range values {
 		for _, part := range strings.Split(value, ",") {
 			if token, ok := normalizeClientHintToken(part); ok {
 				tokens = append(tokens, token)
@@ -220,6 +228,10 @@ func (s *Session) recordAcceptCH(u *url.URL, h fhttp.Header) {
 		}
 	}
 	if len(tokens) == 0 {
+		return
+	}
+	key := originKey(u)
+	if key == "" {
 		return
 	}
 	s.acceptMu.Lock()
@@ -254,7 +266,10 @@ func (s *Session) acceptedHints(key string) map[string]bool {
 // hintsForRequest resolves explicit client_hints values or the Accept-CH set
 // remembered for the target origin.
 func (s *Session) hintsForRequest(spec string, u *url.URL) (map[string]string, bool, error) {
-	clean := strings.ToLower(strings.TrimSpace(spec))
+	clean := spec
+	if clean != "" {
+		clean = strings.ToLower(strings.TrimSpace(spec))
+	}
 	if clean == "none" {
 		return nil, true, nil
 	}
@@ -264,13 +279,15 @@ func (s *Session) hintsForRequest(spec string, u *url.URL) (map[string]string, b
 		}
 		return nil, false, nil
 	}
-	tokens := map[string]bool{}
+	var tokens map[string]bool
 	switch {
 	case clean == "all":
+		tokens = make(map[string]bool, len(chromeHintTokens))
 		for _, token := range chromeHintTokens {
 			tokens[token] = true
 		}
 	case clean != "":
+		tokens = make(map[string]bool, 4)
 		for _, part := range strings.Split(clean, ",") {
 			if token, ok := normalizeClientHintToken(part); ok {
 				tokens[token] = true
@@ -278,6 +295,9 @@ func (s *Session) hintsForRequest(spec string, u *url.URL) (map[string]string, b
 		}
 	default:
 		tokens = s.acceptedHints(originKey(u))
+	}
+	if len(tokens) == 0 {
+		return nil, false, nil
 	}
 	hints := make(map[string]string, len(tokens))
 	for _, token := range chromeHintTokens {

@@ -74,13 +74,10 @@ func originOf(u *url.URL) string {
 // altSvcFor returns the cached HTTP/3 alternative for u when the session can
 // actually speak it.
 func (s *Session) altSvcFor(u *url.URL) (altSvcEntry, bool) {
-	if s.altSvc == nil || s.h3 == nil || u == nil {
+	if s.altSvc == nil || !s.supportsH3() || u == nil {
 		return altSvcEntry{}, false
 	}
 	if !strings.EqualFold(u.Scheme, "https") {
-		return altSvcEntry{}, false
-	}
-	if s.proxyURL != nil && !proxySupportsUDP(s.proxyURL.Scheme) {
 		return altSvcEntry{}, false
 	}
 	return s.altSvc.get(originOf(u))

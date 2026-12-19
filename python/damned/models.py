@@ -26,30 +26,58 @@ class CaseInsensitiveHeaders:
 
     def __init__(self, headers: _HeaderInput = None) -> None:
         self._items: List[Tuple[str, str]] = []
+        # Nombres ya en minúsculas, en paralelo a _items, para evitar lower()
+        # repetidos en las búsquedas.
+        self._lower: List[str] = []
         if headers is None:
             return
         if isinstance(headers, CaseInsensitiveHeaders):
             self._items = list(headers._items)
+            self._lower = list(headers._lower)
             return
-        if isinstance(headers, Mapping):
+        if type(headers) is dict:
+            source = headers.items()
+        elif isinstance(headers, Mapping):
             source = headers.items()
         else:
             source = headers
+        items = self._items
+        lower = self._lower
         for name, value in source:
             if value is None:
                 continue
-            self._items.append((str(name), str(value)))
+            name = str(name)
+            items.append((name, str(value)))
+            lower.append(name.lower())
+
+    @classmethod
+    def _from_pairs(cls, pairs: List[Tuple[str, str]]) -> "CaseInsensitiveHeaders":
+        """Build from (name, value) pairs already converted to str."""
+
+        inst = cls.__new__(cls)
+        inst._items = list(pairs)
+        inst._lower = [name.lower() for name, _ in pairs]
+        return inst
 
     # -- lookup -------------------------------------------------------
     def get_all(self, name: str) -> List[str]:
         low = str(name).lower()
-        return [value for key, value in self._items if key.lower() == low]
+        return [
+            value
+            for low_name, (_, value) in zip(self._lower, self._items)
+            if low_name == low
+        ]
 
     def get(self, name: str, default: Any = None) -> Any:
-        values = self.get_all(name)
-        if not values:
+        low = str(name).lower()
+        if low not in self._lower:
             return default
-        return ", ".join(values)
+        found = [
+            value
+            for low_name, (_, value) in zip(self._lower, self._items)
+            if low_name == low
+        ]
+        return found[0] if len(found) == 1 else ", ".join(found)
 
     def __getitem__(self, name: str) -> str:
         values = self.get_all(name)
@@ -60,8 +88,7 @@ class CaseInsensitiveHeaders:
     def __contains__(self, name: object) -> bool:
         if not isinstance(name, str):
             return False
-        low = name.lower()
-        return any(key.lower() == low for key, _ in self._items)
+        return name.lower() in self._lower
 
     # -- iteration ----------------------------------------------------
     def __iter__(self) -> Iterator[str]:
@@ -73,7 +100,10 @@ class CaseInsensitiveHeaders:
                 yield name
 
     def __len__(self) -> int:
-        return len({name.lower() for name, _ in self._items})
+        return len(set(self._lower))
+
+    def __bool__(self) -> bool:
+        return bool(self._items)
 
     def keys(self) -> List[str]:
         return list(self)
@@ -130,17 +160,24 @@ class Response:
         _handle: Optional[int] = None,
         _on_close: Any = None,
         _prefix: bytes = b"",
+        _owned: bool = False,
     ) -> None:
         self.status_code = int(status_code)
-        self.raw_headers: List[Tuple[str, str]] = [
-            (str(name), str(value)) for name, value in (raw_headers or [])
-        ]
-        self.headers = CaseInsensitiveHeaders(self.raw_headers)
+        if _owned:
+            # session.py already hands over fresh str pairs and dicts.
+            self.raw_headers: List[Tuple[str, str]] = raw_headers or []
+            self.headers = CaseInsensitiveHeaders._from_pairs(self.raw_headers)
+            self.conn_info: Dict[str, Any] = conn_info or {}
+            self.history: List["Response"] = list(history) if history else []
+        else:
+            self.raw_headers = [
+                (str(name), str(value)) for name, value in (raw_headers or [])
+            ]
+            self.headers = CaseInsensitiveHeaders._from_pairs(self.raw_headers)
+            self.conn_info = dict(conn_info or {})
+            self.history = list(history or [])
         self.url = url or ""
         self.http_version = http_version or ""
-        self.conn_info: Dict[str, Any] = dict(conn_info or {})
-        #: Previous responses in the redirect chain, oldest first.
-        self.history: List["Response"] = list(history or [])
         #: Time spent on the whole request chain, in seconds.
         self.elapsed = elapsed
 

@@ -230,9 +230,11 @@ func damned_response_conn(r unsafe.Pointer) (out *C.char) {
 }
 
 // responseMeta is the binary metadata returned by damned_response_meta.
-// Layout (little endian): u8 flags, i32 status, u32 n + n*(name, value),
-// then length-prefixed url, proto, tlsVersion, cipherSuite, alpn, serverName, ja3,
-// profile, a u8 resumed flag, and an optional error string.
+//
+// Layout v2 (little endian): u8 flags (bit 2 marca el formato), i32 status,
+// u32 headerLen + headers como name\0value\0... y un bloque con 8 cadenas
+// separadas por NUL (url, proto, tlsVersion, cipherSuite, alpn, serverName,
+// ja3, profile), u8 resumed, u8 ech y, si hay error, longitud + mensaje.
 type responseMeta struct {
 	Status  int
 	Headers [][2]string
@@ -246,6 +248,7 @@ type responseMeta struct {
 const (
 	metaFlagEOF   = 1 << 0
 	metaFlagError = 1 << 1
+	metaFlagBlob  = 1 << 2
 )
 
 func appendMetaString(dst []byte, s string) []byte {
@@ -256,31 +259,49 @@ func appendMetaString(dst []byte, s string) []byte {
 }
 
 func (m *responseMeta) appendBinary(dst []byte) []byte {
-	var flags byte
+	var flags byte = metaFlagBlob
 	if m.EOF {
 		flags |= metaFlagEOF
 	}
 	if m.Error != "" {
 		flags |= metaFlagError
 	}
-	dst = append(dst, flags)
 	var num [4]byte
+	dst = append(dst, flags)
 	binary.LittleEndian.PutUint32(num[:], uint32(m.Status))
 	dst = append(dst, num[:]...)
-	binary.LittleEndian.PutUint32(num[:], uint32(len(m.Headers)))
-	dst = append(dst, num[:]...)
-	for _, kv := range m.Headers {
-		dst = appendMetaString(dst, kv[0])
-		dst = appendMetaString(dst, kv[1])
+
+	// Headers as one NUL-separated blob.
+	sizePos := len(dst)
+	dst = append(dst, 0, 0, 0, 0)
+	blobStart := len(dst)
+	for i, kv := range m.Headers {
+		if i > 0 {
+			dst = append(dst, 0)
+		}
+		dst = append(dst, kv[0]...)
+		dst = append(dst, 0)
+		dst = append(dst, kv[1]...)
 	}
-	dst = appendMetaString(dst, m.URL)
-	dst = appendMetaString(dst, m.Proto)
-	dst = appendMetaString(dst, m.Conn.TLSVersion)
-	dst = appendMetaString(dst, m.Conn.CipherSuite)
-	dst = appendMetaString(dst, m.Conn.ALPN)
-	dst = appendMetaString(dst, m.Conn.ServerName)
-	dst = appendMetaString(dst, m.Conn.JA3)
-	dst = appendMetaString(dst, m.Conn.Profile)
+	binary.LittleEndian.PutUint32(dst[sizePos:], uint32(len(dst)-blobStart))
+
+	// Fixed fields as a second NUL-separated blob (8 fields, 7 separators).
+	sizePos = len(dst)
+	dst = append(dst, 0, 0, 0, 0)
+	blobStart = len(dst)
+	fields := [8]string{
+		m.URL, m.Proto,
+		m.Conn.TLSVersion, m.Conn.CipherSuite, m.Conn.ALPN,
+		m.Conn.ServerName, m.Conn.JA3, m.Conn.Profile,
+	}
+	for i, value := range fields {
+		if i > 0 {
+			dst = append(dst, 0)
+		}
+		dst = append(dst, value...)
+	}
+	binary.LittleEndian.PutUint32(dst[sizePos:], uint32(len(dst)-blobStart))
+
 	if m.Conn.Resumed {
 		dst = append(dst, 1)
 	} else {
@@ -299,6 +320,14 @@ func (m *responseMeta) appendBinary(dst []byte) []byte {
 
 // metaPrefixCap is how much body damned_response_meta returns inline.
 const metaPrefixCap = 64 << 10
+
+// metaBufferPool reuses the temporary buffer copied into the C response.
+var metaBufferPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 0, 1024)
+		return &b
+	},
+}
 
 // damned_response_meta returns [u64 metaLen][meta][body] in one allocation.
 //
@@ -322,22 +351,24 @@ func damned_response_meta(r unsafe.Pointer, total *C.longlong) (out *C.char) {
 		return nil
 	}
 
-	metaBlob, body := buildResponseMeta(h)
-	bufLen := 8 + len(metaBlob) + len(body)
-	raw := C.malloc(C.size_t(bufLen))
+	bufp := metaBufferPool.Get().(*[]byte)
+	buf := appendResponseMeta((*bufp)[:0], h)
+	raw := C.malloc(C.size_t(len(buf)))
 	if raw == nil {
+		*bufp = buf[:0]
+		metaBufferPool.Put(bufp)
 		return nil
 	}
-	dst := unsafe.Slice((*byte)(raw), bufLen)
-	binary.LittleEndian.PutUint64(dst[:8], uint64(len(metaBlob)))
-	copy(dst[8:], metaBlob)
-	copy(dst[8+len(metaBlob):], body)
-	*total = C.longlong(bufLen)
+	dst := unsafe.Slice((*byte)(raw), len(buf))
+	copy(dst, buf)
+	*bufp = buf[:0]
+	metaBufferPool.Put(bufp)
+	*total = C.longlong(len(buf))
 	return (*C.char)(raw)
 }
 
-// buildResponseMeta serializes metadata and prefetches a small body when enabled.
-func buildResponseMeta(h *responseHandle) ([]byte, []byte) {
+// prepareResponseMeta snapshots the handle and prefetches a small body.
+func prepareResponseMeta(h *responseHandle) (responseMeta, []byte) {
 	h.mu.Lock()
 	meta := responseMeta{
 		Status:  h.status,
@@ -380,7 +411,24 @@ func buildResponseMeta(h *responseHandle) ([]byte, []byte) {
 		}
 		meta.EOF = meta.Error == ""
 	}
+	return meta, body
+}
+
+// buildResponseMeta serializes metadata and prefetches a small body when enabled.
+func buildResponseMeta(h *responseHandle) ([]byte, []byte) {
+	meta, body := prepareResponseMeta(h)
 	return meta.appendBinary(make([]byte, 0, 512+256)), body
+}
+
+// appendResponseMeta writes [u64 metaLen][meta][body] into dst.
+func appendResponseMeta(dst []byte, h *responseHandle) []byte {
+	meta, body := prepareResponseMeta(h)
+	pos := len(dst)
+	dst = append(dst, 0, 0, 0, 0, 0, 0, 0, 0)
+	start := len(dst)
+	dst = meta.appendBinary(dst)
+	binary.LittleEndian.PutUint64(dst[pos:], uint64(len(dst)-start))
+	return append(dst, body...)
 }
 
 // damned_response_read reads up to cap bytes into buf (>0, 0 EOF, -1 error).

@@ -40,6 +40,102 @@ _I32 = struct.Struct("<i")
 _UTF8 = "utf-8"
 _LATIN1 = "latin-1"
 
+# Escapado JSON de cadenas (ensure_ascii=False) sin construir un encoder.
+_encode_str = _json.encoder.encode_basestring
+
+# Plantilla del payload habitual de damned_request. Si aparece una clave o un
+# tipo distinto (extras, floats, dicts) se cae a json.dumps.
+_REQUEST_TEMPLATE = (
+    '{"method":%s,"url":%s,"headers":%s,"body_b64":%s,"timeout_ms":%d,'
+    '"connect_timeout_ms":%d,"allow_redirects":%s,"max_redirects":%d,'
+    '"proxy":%s,"http_version":%s,"stream":%s}'
+)
+_REQUEST_KEY_COUNT = 11
+_CONN_KEYS = ("tls_version", "cipher_suite", "alpn", "server_name", "ja3", "profile")
+
+
+def _encode_fields(
+    method: Any,
+    url: Any,
+    headers: Any,
+    body_b64: Any,
+    timeout_ms: Any,
+    connect_ms: Any,
+    allow_redirects: Any,
+    max_redirects: Any,
+    proxy: Any,
+    http_version: Any,
+    stream: Any,
+) -> bytes:
+    """Encode the plain request shape without going through a dict lookup."""
+
+    if headers:
+        if type(headers) is not list and type(headers) is not tuple:
+            raise TypeError
+        parts: List[str] = []
+        append = parts.append
+        for item in headers:
+            kind = type(item)
+            if kind is not list and kind is not tuple:
+                raise TypeError
+            append("[" + _encode_str(item[0]) + "," + _encode_str(item[1]) + "]")
+        headers_json = "[" + ",".join(parts) + "]"
+    else:
+        headers_json = "[]"
+    if (
+        type(timeout_ms) is not int
+        or type(connect_ms) is not int
+        or type(max_redirects) is not int
+        or type(allow_redirects) is not bool
+        or type(stream) is not bool
+    ):
+        raise TypeError
+    return (
+        _REQUEST_TEMPLATE
+        % (
+            _encode_str(method),
+            _encode_str(url),
+            headers_json,
+            _encode_str(body_b64),
+            timeout_ms,
+            connect_ms,
+            "true" if allow_redirects else "false",
+            max_redirects,
+            _encode_str(proxy),
+            _encode_str(http_version),
+            "true" if stream else "false",
+        )
+    ).encode(_UTF8)
+
+
+def _encode_request(payload: Dict[str, Any]) -> bytes:
+    """Serialize a request payload to UTF-8 JSON.
+
+    The plain shape (the one used by every normal request) avoids building an
+    encoder; anything else falls back to json.dumps so semantics are unchanged.
+    """
+
+    if len(payload) == _REQUEST_KEY_COUNT:
+        try:
+            return _encode_fields(
+                payload["method"],
+                payload["url"],
+                payload["headers"],
+                payload["body_b64"],
+                payload["timeout_ms"],
+                payload["connect_timeout_ms"],
+                payload["allow_redirects"],
+                payload["max_redirects"],
+                payload["proxy"],
+                payload["http_version"],
+                payload["stream"],
+            )
+        except (KeyError, TypeError, IndexError):
+            pass
+    return _json.dumps(
+        payload, ensure_ascii=False, separators=(",", ":")
+    ).encode(_UTF8)
+
 
 def _decode_meta(buf: bytes, start: int, end: int) -> Dict[str, Any]:
     """Decode the binary metadata from damned_response_meta()."""
@@ -50,43 +146,70 @@ def _decode_meta(buf: bytes, start: int, end: int) -> Dict[str, Any]:
     flags = buf[start]
     status = _I32.unpack_from(buf, start + 1)[0]
     offset = start + 5
-    count = unpack_u32(buf, offset)[0]
-    offset += 4
-    headers: List[Tuple[str, str]] = []
-    append = headers.append
-    for _ in range(count):
+    conn: Dict[str, Any]
+    if flags & 4:
+        # Formato v2: cabeceras y campos fijos como bloques separados por NUL.
         size = unpack_u32(buf, offset)[0]
         offset += 4
-        name = buf[offset : offset + size].decode(_LATIN1)
+        if size:
+            parts = buf[offset : offset + size].decode(_LATIN1).split("\x00")
+            offset += size
+            headers = list(zip(parts[0::2], parts[1::2]))
+        else:
+            headers = []
+        size = unpack_u32(buf, offset)[0]
+        offset += 4
+        if size:
+            fields = buf[offset : offset + size].decode(_UTF8).split("\x00")
+            offset += size
+        else:
+            fields = [""] * 8
+        if len(fields) < 8:
+            fields += [""] * (8 - len(fields))
+        url = fields[0]
+        proto = fields[1]
+        conn = dict(zip(_CONN_KEYS, fields[2:8]))
+        conn["resumed"] = bool(buf[offset])
+        conn["ech"] = bool(buf[offset + 1])
+        offset += 2
+    else:
+        count = unpack_u32(buf, offset)[0]
+        offset += 4
+        headers = []
+        append = headers.append
+        for _ in range(count):
+            size = unpack_u32(buf, offset)[0]
+            offset += 4
+            if size:
+                name = buf[offset : offset + size].decode(_LATIN1)
+                offset += size
+            else:
+                name = ""
+            size = unpack_u32(buf, offset)[0]
+            offset += 4
+            if size:
+                value = buf[offset : offset + size].decode(_LATIN1)
+                offset += size
+            else:
+                value = ""
+            append((name, value))
+        size = unpack_u32(buf, offset)[0]
+        offset += 4
+        url = buf[offset : offset + size].decode(_UTF8) if size else ""
         offset += size
         size = unpack_u32(buf, offset)[0]
         offset += 4
-        value = buf[offset : offset + size].decode(_LATIN1)
+        proto = buf[offset : offset + size].decode(_UTF8) if size else ""
         offset += size
-        append((name, value))
-
-    def take() -> str:
-        nonlocal offset
-        size = unpack_u32(buf, offset)[0]
-        offset += 4
-        text = buf[offset : offset + size].decode(_UTF8)
-        offset += size
-        return text
-
-    url = take()
-    proto = take()
-    conn = {
-        "tls_version": take(),
-        "cipher_suite": take(),
-        "alpn": take(),
-        "server_name": take(),
-        "ja3": take(),
-        "profile": take(),
-    }
-    conn["resumed"] = bool(buf[offset])
-    offset += 1
-    conn["ech"] = bool(buf[offset])
-    offset += 1
+        conn = {}
+        for key in _CONN_KEYS:
+            size = unpack_u32(buf, offset)[0]
+            offset += 4
+            conn[key] = buf[offset : offset + size].decode(_UTF8) if size else ""
+            offset += size
+        conn["resumed"] = bool(buf[offset])
+        conn["ech"] = bool(buf[offset + 1])
+        offset += 2
     meta: Dict[str, Any] = {
         "status": status,
         "headers": headers,
@@ -96,7 +219,9 @@ def _decode_meta(buf: bytes, start: int, end: int) -> Dict[str, Any]:
         "eof": bool(flags & 1),
     }
     if flags & 2:
-        meta["error"] = take()
+        size = unpack_u32(buf, offset)[0]
+        offset += 4
+        meta["error"] = buf[offset : offset + size].decode(_UTF8) if size else ""
     return meta
 _lib_path: Optional[str] = None
 
@@ -308,6 +433,9 @@ def load_library(path: Optional[Union[os.PathLike[str], str]] = None) -> ctypes.
 # Thread-local read buffer.
 _read_buffers = threading.local()
 
+# Thread-local c_longlong + byref para damned_response_meta.
+_meta_totals = threading.local()
+
 
 def _read_buffer(size: int) -> ctypes.Array:
     buffer = getattr(_read_buffers, "buffer", None)
@@ -341,6 +469,13 @@ class _Lib:
     def __init__(self, path: Optional[Union[os.PathLike[str], str]] = None) -> None:
         self.cdll = load_library(path)
         self.path = _lib_path
+        # Resolve the hot symbols once instead of paying CDLL.__getattr__ each call.
+        self._fn_request = self.cdll.damned_request
+        self._fn_response_meta = self.cdll.damned_response_meta
+        self._fn_response_read = self.cdll.damned_response_read
+        self._fn_response_close = self.cdll.damned_response_close
+        self._fn_free_string = self.cdll.damned_free_string
+        self._string_at = ctypes.string_at
 
     # -- misc ---------------------------------------------------------
     def version(self) -> str:
@@ -381,15 +516,19 @@ class _Lib:
         return _cstr(self.cdll, self.cdll.damned_session_id(handle))
 
     # -- requests -----------------------------------------------------
-    def request(self, handle: int, payload: Dict[str, Any]) -> int:
-        raw = _json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        response = self.cdll.damned_request(handle, raw)
+    def request_raw(self, handle: int, raw: bytes, url: Any = "") -> int:
+        """Send an already encoded request payload."""
+
+        response = self._fn_request(handle, raw)
         if not response:
             message = self.session_error(handle)
             if not _has_error(message):
                 message = self.last_error()
-            raise error_from_payload(message, url=payload.get("url"))
+            raise error_from_payload(message, url=url or None)
         return response
+
+    def request(self, handle: int, payload: Dict[str, Any]) -> int:
+        return self.request_raw(handle, _encode_request(payload), payload.get("url"))
 
     def request_cancel(self, handle: int, cancel_id: str) -> None:
         if not handle or not cancel_id:
@@ -478,17 +617,21 @@ class _Lib:
         The payload is [u64 meta_len][meta][body].
         """
 
-        total = ctypes.c_longlong(0)
-        pointer = self.cdll.damned_response_meta(handle, ctypes.byref(total))
+        total = getattr(_meta_totals, "value", None)
+        if total is None:
+            total = ctypes.c_longlong(0)
+            _meta_totals.value = total
+            _meta_totals.ref = ctypes.byref(total)
+        pointer = self._fn_response_meta(handle, _meta_totals.ref)
         if not pointer:
             message = self.last_error()
             if _has_error(message):
                 raise error_from_payload(message)
             raise DamnedError("damned_response_meta returned no data")
         try:
-            raw = ctypes.string_at(pointer, int(total.value))
+            raw = self._string_at(pointer, int(total.value))
         finally:
-            self.cdll.damned_free_string(pointer)
+            self._fn_free_string(pointer)
         if len(raw) < 8:
             raise DamnedError("damned_response_meta returned a short buffer")
         meta_len = _U64.unpack_from(raw, 0)[0]
@@ -499,7 +642,7 @@ class _Lib:
         if size <= 0:
             raise ValueError("size must be greater than zero")
         buffer = _read_buffer(size)
-        read = self.cdll.damned_response_read(
+        read = self._fn_response_read(
             handle, ctypes.cast(buffer, ctypes.c_void_p), size
         )
         if read < 0:
@@ -516,7 +659,7 @@ class _Lib:
 
     def response_close(self, handle: int) -> None:
         if handle:
-            self.cdll.damned_response_close(handle)
+            self._fn_response_close(handle)
 
     # -- websockets ---------------------------------------------------
     def ws_open(self, session_handle: int, config: Dict[str, Any]) -> int:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import struct
 import sys
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 # Allow running the tests from the repository root, not just from python/.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from damned._ffi import _decode_meta
 from damned.exceptions import (
     HTTPError,
     DamnedCancelled,
@@ -131,6 +133,122 @@ def test_headers_order_case_and_multi_value() -> None:
 def test_headers_drop_none_values() -> None:
     headers = CaseInsensitiveHeaders({"a": None, "b": "2"})
     assert headers.to_list() == [("b", "2")]
+
+
+def _u32(value: int) -> bytes:
+    return struct.pack("<I", value)
+
+
+def _meta_fields() -> list:
+    return [
+        "https://example.test/final",
+        "HTTP/2.0",
+        "TLS 1.3",
+        "TLS_AES_128_GCM_SHA256",
+        "h2",
+        "example.test",
+        "ja3hash",
+        "chrome_155",
+    ]
+
+
+def _v2_meta(
+    *,
+    status: int = 200,
+    headers=None,
+    fields=None,
+    resumed: int = 0,
+    ech: int = 0,
+    eof: bool = False,
+    error: str = "",
+) -> bytes:
+    flags = 4 | (1 if eof else 0) | (2 if error else 0)
+    out = bytearray([flags])
+    out += struct.pack("<i", status)
+    tokens = []
+    for name, value in headers or []:
+        tokens.extend((name.encode("latin-1"), value.encode("latin-1")))
+    header_blob = b"\x00".join(tokens)
+    out += _u32(len(header_blob)) + header_blob
+    field_values = fields if fields is not None else _meta_fields()
+    field_blob = b"\x00".join(value.encode("utf-8") for value in field_values)
+    out += _u32(len(field_blob)) + field_blob
+    out += bytes((resumed, ech))
+    if error:
+        encoded = error.encode("utf-8")
+        out += _u32(len(encoded)) + encoded
+    return bytes(out)
+
+
+def _v1_meta(
+    *,
+    status: int = 200,
+    headers=None,
+    fields=None,
+    resumed: int = 0,
+    ech: int = 0,
+    eof: bool = False,
+    error: str = "",
+) -> bytes:
+    flags = (1 if eof else 0) | (2 if error else 0)
+    out = bytearray([flags])
+    out += struct.pack("<i", status)
+    pairs = list(headers or [])
+    out += _u32(len(pairs))
+    for name, value in pairs:
+        for raw in (name.encode("latin-1"), value.encode("latin-1")):
+            out += _u32(len(raw)) + raw
+    for value in fields if fields is not None else _meta_fields():
+        raw = value.encode("utf-8")
+        out += _u32(len(raw)) + raw
+    out += bytes((resumed, ech))
+    if error:
+        raw = error.encode("utf-8")
+        out += _u32(len(raw)) + raw
+    return bytes(out)
+
+
+def test_decode_meta_v2_blob_format() -> None:
+    raw = _v2_meta(
+        headers=[("x-a", "1"), ("set-cookie", "a=b")],
+        resumed=1,
+        ech=1,
+        eof=True,
+    )
+    meta = _decode_meta(raw, 0, len(raw))
+
+    assert meta["status"] == 200
+    assert meta["headers"] == [("x-a", "1"), ("set-cookie", "a=b")]
+    assert meta["url"] == "https://example.test/final"
+    assert meta["proto"] == "HTTP/2.0"
+    assert meta["conn"]["tls_version"] == "TLS 1.3"
+    assert meta["conn"]["alpn"] == "h2"
+    assert meta["conn"]["profile"] == "chrome_155"
+    assert meta["conn"]["resumed"] is True
+    assert meta["conn"]["ech"] is True
+    assert meta["eof"] is True
+
+
+def test_decode_meta_v1_length_prefixed_format() -> None:
+    raw = _v1_meta(headers=[("x-a", "1")], eof=True)
+    meta = _decode_meta(raw, 0, len(raw))
+
+    assert meta["status"] == 200
+    assert meta["headers"] == [("x-a", "1")]
+    assert meta["url"] == "https://example.test/final"
+    assert meta["proto"] == "HTTP/2.0"
+    assert meta["conn"]["cipher_suite"] == "TLS_AES_128_GCM_SHA256"
+    assert meta["conn"]["resumed"] is False
+    assert meta["conn"]["ech"] is False
+    assert meta["eof"] is True
+
+
+def test_decode_meta_v2_error() -> None:
+    raw = _v2_meta(error="boom")
+    meta = _decode_meta(raw, 0, len(raw))
+
+    assert meta["error"] == "boom"
+    assert meta["eof"] is False
 
 
 def test_response_text_uses_charset() -> None:

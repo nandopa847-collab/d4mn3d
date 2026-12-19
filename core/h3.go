@@ -201,10 +201,6 @@ func (d *h3Dialer) dial(ctx context.Context, addr string, tlsCfg *tls.Config, cf
 func (d *h3Dialer) dialWithECH(ctx context.Context, target *net.UDPAddr, host string, tlsCfg *tls.Config, cfg *quic.Config, echCfg []byte) (*quic.Conn, error) {
 	echTLS := tlsCfg.Clone()
 	echTLS.EncryptedClientHelloConfigList = echCfg
-	// Custom ECH ClientHellos cannot carry a resumption PSK.
-	echTLS.ClientSessionCache = nil
-	echTLS.OmitEmptyPsk = false
-	echTLS.AlwaysIncludePSK = false
 	return d.dialOnce(ctx, target, host, echTLS, cfg)
 }
 
@@ -331,14 +327,57 @@ func cloneSettings(in map[uint64]uint64) map[uint64]uint64 {
 	return out
 }
 
+// supportsH3 reports whether the profile and proxy can speak HTTP/3 at all.
+func (s *Session) supportsH3() bool {
+	if s == nil || s.profile == nil || s.profile.HTTP3 == nil {
+		return false
+	}
+	if s.proxyURL != nil && !proxySupportsUDP(s.proxyURL.Scheme) {
+		return false
+	}
+	return true
+}
+
+// ensureH3 builds the HTTP/3 transport on first use.
+func (s *Session) ensureH3() (*http3.Transport, *h3Dialer, error) {
+	if s.profile == nil || s.profile.HTTP3 == nil {
+		return nil, nil, s.h3StrictError()
+	}
+	s.transportMu.Lock()
+	defer s.transportMu.Unlock()
+	if !s.h3Ready {
+		if s.closed {
+			return nil, nil, &Error{Kind: "unknown", Msg: "http3: session is closed"}
+		}
+		s.initH3TransportLocked()
+		s.h3Ready = true
+	}
+	if s.h3Err != nil {
+		return nil, nil, s.h3Err
+	}
+	return s.h3, s.h3Dialer, nil
+}
+
+// buildH3Transport rebuilds the HTTP/3 transport, keeping the session's TLS cache.
 func (s *Session) buildH3Transport() error {
+	s.transportMu.Lock()
+	defer s.transportMu.Unlock()
+	s.initH3TransportLocked()
+	s.h3Ready = true
+	return s.h3Err
+}
+
+func (s *Session) initH3TransportLocked() {
+	s.h3 = nil
+	s.h3Dialer = nil
+	s.h3Err = nil
 	p := s.profile
 	spec := p.HTTP3
 	if spec == nil {
-		return nil
+		s.h3Err = s.h3StrictError()
+		return
 	}
 	if s.proxyURL != nil && !proxySupportsUDP(s.proxyURL.Scheme) {
-		s.h3 = nil
 		s.h3Err = &Error{
 			Kind: "proxy",
 			Msg: fmt.Sprintf(
@@ -346,7 +385,7 @@ func (s *Session) buildH3Transport() error {
 				s.proxyURL.Scheme,
 			),
 		}
-		return nil
+		return
 	}
 
 	s.h3Dialer = newH3Dialer(s)
@@ -376,8 +415,6 @@ func (s *Session) buildH3Transport() error {
 		}
 	}
 	s.h3 = tr
-	s.h3Err = nil
-	return nil
 }
 
 func (s *Session) h3StrictError() error {

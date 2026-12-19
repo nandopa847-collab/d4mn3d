@@ -133,11 +133,16 @@ type Session struct {
 
 	connStates sync.Map // host -> utls.ConnectionState (fhttp drops it with DialTLSContext)
 
+	transportMu sync.Mutex
+	closed      bool
+
 	h1       *fhttp.Transport
 	h2       *fhttp2.Transport
+	h2Ready  bool
 	h3       *http3.Transport
 	h3Dialer *h3Dialer
 	h3Err    error
+	h3Ready  bool
 	client   *fhttp.Client
 }
 
@@ -149,20 +154,28 @@ type router struct {
 
 func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 	s := r.s
+	tlsURL := req.URL.Scheme == "https"
 	switch r.mode {
 	case "1.1":
-		return s.h1.RoundTrip(req)
+		return s.roundTripH1(req)
 	case "2":
-		if s.h2 == nil || req.URL.Scheme != "https" {
-			return s.h1.RoundTrip(req)
+		if !tlsURL {
+			return s.roundTripH1(req)
 		}
-		return s.h2.RoundTrip(req)
+		h2, err := s.ensureH2()
+		if err != nil {
+			return nil, err
+		}
+		if h2 == nil {
+			return s.roundTripH1(req)
+		}
+		return h2.RoundTrip(req)
 	case "3", "3only":
-		if req.URL.Scheme != "https" {
+		if !tlsURL {
 			if r.mode == "3only" {
 				return nil, &Error{Kind: "invalid_url", Msg: "http3: only https URLs are supported", URL: req.URL.String()}
 			}
-			return s.h1.RoundTrip(req)
+			return s.roundTripH1(req)
 		}
 		resp, err := s.roundTripH3(req)
 		if err == nil {
@@ -176,28 +189,38 @@ func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 			return nil, err
 		}
 		// Fall back to the same proxy's TCP path if HTTP/3 fails early.
-		if s.h2 == nil {
-			return s.h1.RoundTrip(req)
+		h2, herr := s.ensureH2()
+		if herr != nil {
+			return nil, herr
 		}
-		resp, err = s.h2.RoundTrip(req)
-		if err == nil {
-			return resp, nil
-		}
-		if req.Body != nil && req.GetBody == nil {
-			return nil, err
-		}
-		if req.GetBody != nil {
-			if rc, gerr := req.GetBody(); gerr == nil {
-				req.Body = rc
+		if h2 != nil {
+			resp, err = h2.RoundTrip(req)
+			if err == nil {
+				return resp, nil
+			}
+			if req.Body != nil && req.GetBody == nil {
+				return nil, err
+			}
+			if req.GetBody != nil {
+				if rc, gerr := req.GetBody(); gerr == nil {
+					req.Body = rc
+				}
 			}
 		}
-		return s.h1.RoundTrip(req)
+		return s.roundTripH1(req)
 	}
 
-	if s.h2 == nil || req.URL.Scheme != "https" {
-		return s.h1.RoundTrip(req)
+	if !tlsURL {
+		return s.roundTripH1(req)
 	}
-	resp, err := s.h2.RoundTrip(req)
+	h2, err := s.ensureH2()
+	if err != nil {
+		return nil, err
+	}
+	if h2 == nil {
+		return s.roundTripH1(req)
+	}
+	resp, err := h2.RoundTrip(req)
 	if err == nil {
 		return resp, nil
 	}
@@ -210,21 +233,27 @@ func (r *router) RoundTrip(req *fhttp.Request) (*fhttp.Response, error) {
 			req.Body = rc
 		}
 	}
-	return s.h1.RoundTrip(req)
+	return s.roundTripH1(req)
+}
+
+func (s *Session) roundTripH1(req *fhttp.Request) (*fhttp.Response, error) {
+	h1, err := s.ensureH1()
+	if err != nil {
+		return nil, err
+	}
+	return h1.RoundTrip(req)
 }
 
 // roundTripH3 attempts the request over QUIC/HTTP/3.
 func (s *Session) roundTripH3(req *fhttp.Request) (*fhttp.Response, error) {
-	if s.h3 == nil {
-		if s.h3Err != nil {
-			return nil, s.h3Err
-		}
-		return nil, s.h3StrictError()
+	h3, dialer, err := s.ensureH3()
+	if err != nil {
+		return nil, err
 	}
 	hreq := new(fhttp.Request)
 	*hreq = *req
 	host := strings.ToLower(req.URL.Hostname())
-	if req.Body == nil && !s.h3Dialer.zeroRTTDisabled(host) {
+	if req.Body == nil && !dialer.zeroRTTDisabled(host) {
 		// Idempotent requests may ride on 0-RTT when a QUIC ticket is cached;
 		// the client rewrites the method back to GET/HEAD before sending.
 		switch req.Method {
@@ -250,13 +279,13 @@ func (s *Session) roundTripH3(req *fhttp.Request) (*fhttp.Response, error) {
 		}
 		hreq.Body = rc
 	}
-	hresp, err := s.h3.RoundTrip(hreq)
+	hresp, err := h3.RoundTrip(hreq)
 	if err != nil && errors.Is(err, quic.Err0RTTRejected) && hreq.Method != req.Method {
 		// The server rejected early data: remember it for this host and retry
 		// once at 1-RTT without sending the request in 0-RTT.
-		s.h3Dialer.disable0RTT(host)
+		dialer.disable0RTT(host)
 		hreq.Method = req.Method
-		hresp, err = s.h3.RoundTrip(hreq)
+		hresp, err = h3.RoundTrip(hreq)
 	}
 	if err != nil {
 		return nil, err
@@ -372,10 +401,6 @@ func NewSession(cfg SessionConfig) (*Session, error) {
 		s.mode = "1.1"
 	}
 
-	if err := s.buildTransports(); err != nil {
-		return nil, err
-	}
-
 	// Cookies are handled by the Python layer.
 	s.client = &fhttp.Client{
 		Transport:     &router{s: s, mode: s.mode},
@@ -400,38 +425,66 @@ func parseProxy(raw string) (*url.URL, error) {
 	return u, nil
 }
 
-func (s *Session) buildTransports() error {
-	p := s.profile
-	utlsCfg := &utls.Config{
+func (s *Session) tlsConfig() *utls.Config {
+	return &utls.Config{
 		InsecureSkipVerify: !s.verify,
-		NextProtos:         p.ALPN,
+		NextProtos:         s.profile.ALPN,
 		RootCAs:            s.rootCAs,
 		ClientSessionCache: s.tlsCache,
 		OmitEmptyPsk:       true,
 		AlwaysIncludePSK:   true,
 	}
+}
 
+func (s *Session) ensureH1() (*fhttp.Transport, error) {
+	s.transportMu.Lock()
+	defer s.transportMu.Unlock()
+	if s.h1 == nil {
+		if s.closed {
+			return nil, &Error{Kind: "unknown", Msg: "session is closed"}
+		}
+		s.initH1Transport()
+	}
+	return s.h1, nil
+}
+
+func (s *Session) initH1Transport() {
 	s.h1 = &fhttp.Transport{
 		DialContext:         s.dialRaw,
 		DialTLSContext:      s.dialTLS,
 		DisableCompression:  true,
-		TLSClientConfig:     utlsCfg,
+		TLSClientConfig:     s.tlsConfig(),
 		ForceAttemptHTTP2:   false,
 		MaxIdleConns:        64,
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
 	}
+}
 
-	if p.HTTP2 == nil || s.mode == "1.1" {
-		return s.buildH3Transport()
+func (s *Session) ensureH2() (*fhttp2.Transport, error) {
+	if s.profile.HTTP2 == nil || s.mode == "1.1" {
+		return nil, nil
 	}
+	s.transportMu.Lock()
+	defer s.transportMu.Unlock()
+	if !s.h2Ready {
+		if s.closed {
+			return nil, &Error{Kind: "unknown", Msg: "session is closed"}
+		}
+		s.initH2Transport()
+		s.h2Ready = true
+	}
+	return s.h2, nil
+}
 
+func (s *Session) initH2Transport() {
+	p := s.profile
 	h2 := &fhttp2.Transport{
 		DialTLS: func(network, addr string, _ *utls.Config) (net.Conn, error) {
 			ctx := withConnectTimeout(context.Background(), s.connectTimeout)
 			return s.dialTLS(ctx, network, addr)
 		},
-		TLSClientConfig:    utlsCfg,
+		TLSClientConfig:    s.tlsConfig(),
 		ConnectionFlow:     p.HTTP2.WindowUpdate,
 		HeaderPriority:     toH2PriorityParam(p.HTTP2.HeaderPriority),
 		InitialStreamID:    p.HTTP2.InitialStreamID,
@@ -450,7 +503,6 @@ func (s *Session) buildTransports() error {
 		h2.SettingsOrder = append(h2.SettingsOrder, fhttp2.SettingID(st.ID))
 	}
 	s.h2 = h2
-	return s.buildH3Transport()
 }
 
 func lowerAll(in []string) []string {
@@ -473,17 +525,21 @@ func (s *Session) connState(host string) (utls.ConnectionState, bool) {
 
 // Close releases idle connections.
 func (s *Session) Close() error {
-	if s.h1 != nil {
-		s.h1.CloseIdleConnections()
+	s.transportMu.Lock()
+	s.closed = true
+	h1, h2, h3, dialer := s.h1, s.h2, s.h3, s.h3Dialer
+	s.transportMu.Unlock()
+	if h1 != nil {
+		h1.CloseIdleConnections()
 	}
-	if s.h2 != nil {
-		s.h2.CloseIdleConnections()
+	if h2 != nil {
+		h2.CloseIdleConnections()
 	}
-	if s.h3 != nil {
-		_ = s.h3.Close()
+	if h3 != nil {
+		_ = h3.Close()
 	}
-	if s.h3Dialer != nil {
-		s.h3Dialer.closeAll()
+	if dialer != nil {
+		dialer.closeAll()
 	}
 	return nil
 }
