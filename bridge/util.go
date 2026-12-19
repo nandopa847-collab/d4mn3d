@@ -36,9 +36,11 @@ func lastError() string {
 
 // sessionError is the error shape returned by damned_session_error and response reads.
 type sessionError struct {
-	Kind string `json:"kind"`
-	Msg  string `json:"msg"`
-	URL  string `json:"url"`
+	Kind     string `json:"kind"`
+	Msg      string `json:"msg"`
+	URL      string `json:"url"`
+	Status   int    `json:"status,omitempty"`
+	Location string `json:"location,omitempty"`
 }
 
 // errorJSON builds the JSON error string; it never fails.
@@ -60,6 +62,16 @@ func errJSON(err error) string {
 	}
 	var ce *core.Error
 	if errors.As(err, &ce) && ce != nil {
+		if ce.Status != 0 || ce.Location != "" {
+			// Redirección no seguida: el llamante necesita status y location.
+			b, merr := json.Marshal(sessionError{
+				Kind: ce.Kind, Msg: ce.Msg, URL: ce.URL,
+				Status: ce.Status, Location: ce.Location,
+			})
+			if merr == nil {
+				return string(b)
+			}
+		}
 		return errorJSON(ce.Kind, ce.Msg, ce.URL)
 	}
 	return errorJSON(errorKindUnknown, err.Error(), "")

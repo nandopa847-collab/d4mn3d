@@ -21,6 +21,7 @@ import (
 const (
 	wsGUID           = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 	wsMaxMessageSize = 64 << 20
+	wsMaxRedirects   = 10
 
 	wsOpContinuation byte = 0x0
 	wsOpText         byte = 0x1
@@ -40,6 +41,10 @@ type WebSocketConfig struct {
 	ProxyOverride    bool        `json:"proxy_override"`
 	OmitHeaders      []string    `json:"omit_headers"`
 	Compression      *bool       `json:"compression"`
+	// FollowRedirects nil/true sigue 301/302/303/307/308; false devuelve
+	// kind "redirect" con Status y Location para que el llamante decida.
+	FollowRedirects *bool `json:"follow_redirects"`
+	MaxRedirects    int   `json:"max_redirects"`
 }
 
 // WebSocketInfo describes the handshake response and negotiated connection.
@@ -67,24 +72,37 @@ type WebSocket struct {
 	closeSent bool
 }
 
-// DialWebSocket opens a WebSocket using the session's TLS fingerprint,
-// profile headers, proxy and timeout settings.
-func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*WebSocket, error) {
-	if parent == nil {
-		parent = context.Background()
-	}
-	rawURL := strings.TrimSpace(cfg.URL)
-	parsed, err := url.Parse(rawURL)
+// wsTarget es un destino ws:// o wss:// ya validado.
+type wsTarget struct {
+	url    *url.URL
+	text   string
+	scheme string
+	host   string
+	port   string
+	addr   string
+}
+
+// wsHop es el resultado de un intento de handshake: o un WebSocket abierto
+// (ws != nil) o una redirección HTTP con su Location.
+type wsHop struct {
+	ws       *WebSocket
+	status   int
+	location string
+}
+
+func parseWebSocketTarget(raw string) (*wsTarget, error) {
+	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" {
-		return nil, &Error{Kind: "invalid_url", Msg: "invalid websocket url: " + rawURL, URL: rawURL}
+		return nil, &Error{Kind: "invalid_url", Msg: "invalid websocket url: " + raw, URL: raw}
 	}
 	scheme := strings.ToLower(parsed.Scheme)
 	if scheme != "ws" && scheme != "wss" {
-		return nil, &Error{Kind: "invalid_url", Msg: "unsupported websocket scheme: " + scheme, URL: rawURL}
+		return nil, &Error{Kind: "invalid_url", Msg: "unsupported websocket scheme: " + scheme, URL: raw}
 	}
+	parsed.Scheme = scheme
 	host := parsed.Hostname()
 	if host == "" {
-		return nil, &Error{Kind: "invalid_url", Msg: "websocket url has no host", URL: rawURL}
+		return nil, &Error{Kind: "invalid_url", Msg: "websocket url has no host", URL: raw}
 	}
 	port := parsed.Port()
 	if port == "" {
@@ -94,7 +112,80 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 			port = "80"
 		}
 	}
-	addr := net.JoinHostPort(host, port)
+	return &wsTarget{
+		url:    parsed,
+		text:   raw,
+		scheme: scheme,
+		host:   host,
+		port:   port,
+		addr:   net.JoinHostPort(host, port),
+	}, nil
+}
+
+func wsRedirectStatus(code int) bool {
+	switch code {
+	case 301, 302, 303, 307, 308:
+		return true
+	}
+	return false
+}
+
+// wsOrigin normaliza esquema, host y puerto efectivo para comparar orígenes.
+func wsOrigin(u *url.URL) string {
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		if scheme == "wss" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port)
+}
+
+func dropHeaderPairs(pairs [][2]string, names ...string) [][2]string {
+	drop := make(map[string]bool, len(names))
+	for _, name := range names {
+		drop[strings.ToLower(name)] = true
+	}
+	out := make([][2]string, 0, len(pairs))
+	for _, kv := range pairs {
+		if !drop[strings.ToLower(kv[0])] {
+			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// wsRetryable solo admite reintentar fallos de transporte (EOF, reset, etc.)
+// antes del 101. TLS, proxy, timeout y respuestas HTTP de error no se reintentan.
+func wsRetryable(err error) bool {
+	ce, ok := err.(*Error)
+	if !ok || ce.Kind != "connect" || ce.Cause == nil {
+		return false
+	}
+	msg := strings.ToLower(ce.Msg)
+	for _, token := range []string{"certificate", "x509", "tls", "proxy", "timeout", "no such host"} {
+		if strings.Contains(msg, token) {
+			return false
+		}
+	}
+	return true
+}
+
+// DialWebSocket opens a WebSocket using the session's TLS fingerprint,
+// profile headers, proxy and timeout settings.
+func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*WebSocket, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	rawURL := strings.TrimSpace(cfg.URL)
+	first, err := parseWebSocketTarget(rawURL)
+	if err != nil {
+		return nil, err
+	}
 
 	target := s
 	var temporary *Session
@@ -124,11 +215,91 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 	defer cancel()
 	ctx = withConnectTimeout(ctx, connectTimeout)
 
+	follow := cfg.FollowRedirects == nil || *cfg.FollowRedirects
+	maxRedirects := cfg.MaxRedirects
+	if maxRedirects <= 0 {
+		maxRedirects = wsMaxRedirects
+	}
+	compressionEnabled := cfg.Compression == nil || *cfg.Compression
+
+	headers := append([][2]string(nil), cfg.Headers...)
+	omit := append([]string(nil), cfg.OmitHeaders...)
+	omit = append(omit,
+		"accept", "upgrade-insecure-requests",
+		"sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user",
+		"priority", "te",
+	)
+
+	current := first
+	for redirects := 0; ; {
+		hop, herr := target.wsHandshake(ctx, current, headers, omit, timeout, compressionEnabled)
+		if herr != nil {
+			return nil, herr
+		}
+		if hop.ws != nil {
+			return hop.ws, nil
+		}
+		if !follow {
+			return nil, &Error{
+				Kind:     "redirect",
+				Msg:      fmt.Sprintf("websocket handshake redirect: HTTP %d", hop.status),
+				URL:      current.text,
+				Status:   hop.status,
+				Location: hop.location,
+			}
+		}
+		if redirects >= maxRedirects {
+			return nil, &Error{Kind: "too_many_redirects", Msg: fmt.Sprintf("stopped after %d redirects", maxRedirects), URL: current.text}
+		}
+		next, rerr := resolveWSRedirect(current, hop.location)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if current.scheme == "wss" && next.scheme == "ws" {
+			return nil, &Error{Kind: "too_many_redirects", Msg: "refusing wss -> ws redirect", URL: next.text}
+		}
+		if wsOrigin(current.url) != wsOrigin(next.url) {
+			headers = dropHeaderPairs(headers, "authorization", "cookie", "proxy-authorization", "host")
+			omit = append(omit, "authorization", "cookie", "proxy-authorization", "host")
+		}
+		current = next
+		redirects++
+	}
+}
+
+func resolveWSRedirect(base *wsTarget, location string) (*wsTarget, error) {
+	loc := strings.TrimSpace(location)
+	ref, err := url.Parse(loc)
+	if err != nil {
+		return nil, &Error{Kind: "invalid_url", Msg: "invalid websocket redirect location: " + loc, URL: base.text}
+	}
+	next := base.url.ResolveReference(ref)
+	return parseWebSocketTarget(next.String())
+}
+
+// wsHandshake hace un intento de handshake y lo repite una sola vez si falla
+// el transporte antes de recibir el 101.
+func (s *Session) wsHandshake(ctx context.Context, target *wsTarget, headers [][2]string, omit []string, timeout time.Duration, compression bool) (*wsHop, error) {
+	hop, err := s.wsHandshakeOnce(ctx, target, headers, omit, timeout, compression)
+	if err == nil || !wsRetryable(err) || ctx.Err() != nil {
+		return hop, err
+	}
+	return s.wsHandshakeOnce(ctx, target, headers, omit, timeout, compression)
+}
+
+func (s *Session) wsHandshakeOnce(ctx context.Context, target *wsTarget, headers [][2]string, omit []string, timeout time.Duration, compression bool) (*wsHop, error) {
+	rawURL := target.text
+	scheme := target.scheme
+	host := target.host
+	port := target.port
+	addr := target.addr
+
 	var conn net.Conn
+	var err error
 	if scheme == "wss" {
-		conn, err = target.dialTLSWithALPN(ctx, "tcp", addr, []string{"http/1.1"})
+		conn, err = s.dialTLSWithALPN(ctx, "tcp", addr, []string{"http/1.1"})
 	} else {
-		conn, err = target.dialRaw(ctx, "tcp", addr)
+		conn, err = s.dialRaw(ctx, "tcp", addr)
 	}
 	if err != nil {
 		return nil, classify(err, rawURL)
@@ -154,22 +325,14 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 	}
 	key := base64.StdEncoding.EncodeToString(keyBytes[:])
 
-	headers := make([][2]string, 0, len(cfg.Headers)+4)
-	headers = append(headers, cfg.Headers...)
-	headers = setHeaderPair(headers, "upgrade", "websocket")
-	headers = setHeaderPair(headers, "connection", "Upgrade")
-	headers = setHeaderPair(headers, "sec-websocket-key", key)
-	headers = setHeaderPair(headers, "sec-websocket-version", "13")
-	compressionEnabled := cfg.Compression == nil || *cfg.Compression
-	if compressionEnabled && len(headerPairValues(headers, "sec-websocket-extensions")) == 0 {
-		headers = append(headers, [2]string{"sec-websocket-extensions", "permessage-deflate; client_max_window_bits"})
+	hopHeaders := append([][2]string(nil), headers...)
+	hopHeaders = setHeaderPair(hopHeaders, "upgrade", "websocket")
+	hopHeaders = setHeaderPair(hopHeaders, "connection", "Upgrade")
+	hopHeaders = setHeaderPair(hopHeaders, "sec-websocket-key", key)
+	hopHeaders = setHeaderPair(hopHeaders, "sec-websocket-version", "13")
+	if compression && len(headerPairValues(hopHeaders, "sec-websocket-extensions")) == 0 {
+		hopHeaders = append(hopHeaders, [2]string{"sec-websocket-extensions", "permessage-deflate; client_max_window_bits"})
 	}
-	omit := append([]string(nil), cfg.OmitHeaders...)
-	omit = append(omit,
-		"accept", "upgrade-insecure-requests",
-		"sec-fetch-dest", "sec-fetch-mode", "sec-fetch-site", "sec-fetch-user",
-		"priority", "te",
-	)
 
 	targetURL := "http://" + addr
 	if scheme == "wss" {
@@ -179,7 +342,7 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 	if err != nil {
 		return nil, &Error{Kind: "invalid_url", Msg: "websocket: " + err.Error(), URL: rawURL}
 	}
-	originURL := *parsed
+	originURL := *target.url
 	if scheme == "ws" {
 		originURL.Scheme = "http"
 	} else {
@@ -189,7 +352,7 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 	if hintErr != nil {
 		return nil, &Error{Kind: "unknown", Msg: "websocket: " + hintErr.Error(), URL: rawURL}
 	}
-	s.applyHeadersFor(req, headers, omit, "navigate", hints, disableLowHints)
+	s.applyHeadersFor(req, hopHeaders, omit, "navigate", hints, disableLowHints)
 
 	hostHeader := host
 	if (scheme == "ws" && port != "80") || (scheme == "wss" && port != "443") {
@@ -197,12 +360,12 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 	} else if strings.Contains(host, ":") {
 		hostHeader = "[" + host + "]"
 	}
-	path := parsed.EscapedPath()
+	path := target.url.EscapedPath()
 	if path == "" {
 		path = "/"
 	}
-	if parsed.RawQuery != "" {
-		path += "?" + parsed.RawQuery
+	if target.url.RawQuery != "" {
+		path += "?" + target.url.RawQuery
 	}
 	if strings.ContainsAny(path, "\r\n") {
 		return nil, &Error{Kind: "invalid_url", Msg: "websocket path contains a newline", URL: rawURL}
@@ -235,6 +398,11 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 	if err != nil {
 		return nil, classify(err, rawURL)
 	}
+	if wsRedirectStatus(resp.StatusCode) {
+		if location := strings.TrimSpace(headerGet(resp.Header, "location")); location != "" {
+			return &wsHop{status: resp.StatusCode, location: location}, nil
+		}
+	}
 	if resp.StatusCode != 101 {
 		return nil, &Error{
 			Kind: "connect",
@@ -252,7 +420,7 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 	if strings.TrimSpace(headerGet(resp.Header, "sec-websocket-accept")) != expectedAccept {
 		return nil, &Error{Kind: "connect", Msg: "websocket handshake: invalid Sec-WebSocket-Accept", URL: rawURL}
 	}
-	offerHeader := strings.Join(headerPairValues(headers, "sec-websocket-extensions"), ", ")
+	offerHeader := strings.Join(headerPairValues(hopHeaders, "sec-websocket-extensions"), ", ")
 	comp, extErr := negotiateWSDeflate(offerHeader, responseHeaderValues(resp.Header, "sec-websocket-extensions"))
 	if extErr != nil {
 		return nil, &Error{Kind: "connect", Msg: "websocket handshake: " + extErr.Error(), URL: rawURL}
@@ -263,7 +431,7 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 
 	ci := ConnInfo{Profile: s.profile.Name}
 	if scheme == "wss" {
-		if state, found := target.connState(host); found {
+		if state, found := s.connState(host); found {
 			ci = connInfo(&state)
 			ci.Profile = s.profile.Name
 		}
@@ -281,13 +449,13 @@ func (s *Session) DialWebSocket(parent context.Context, cfg WebSocketConfig) (*W
 	}
 
 	ok = true
-	return &WebSocket{
+	return &wsHop{ws: &WebSocket{
 		conn: conn,
 		br:   br,
 		url:  rawURL,
 		info: info,
 		comp: comp,
-	}, nil
+	}}, nil
 }
 
 func headerPairValues(pairs [][2]string, name string) []string {

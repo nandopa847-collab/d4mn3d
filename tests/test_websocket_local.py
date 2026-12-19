@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -21,6 +22,7 @@ from damned import (  # noqa: E402
     AsyncSession,
     DamnedConnectError,
     DamnedError,
+    DamnedRedirectError,
     Session,
     WebSocketClosed,
 )
@@ -271,4 +273,99 @@ def test_websocket_deflate_invalid_responses_fail(ws_base) -> None:
         ):
             with pytest.raises(DamnedConnectError, match=needle):
                 session.websocket(ws_base + path)
+
+
+def test_websocket_redirect_same_origin_keeps_headers(ws_base) -> None:
+    with Session(
+        impersonate="chrome_155",
+        headers={"authorization": "Bearer same", "x-session": "1"},
+        timeout=10,
+    ) as session:
+        session.cookies.set("jar", "1", domain="127.0.0.1", path="/")
+        for path in (
+            "/redirect?to=/headers",
+            "/redirect307?to=/headers",
+            "/redirect-relative",
+        ):
+            with session.websocket(ws_base + path) as ws:
+                payload = json.loads(ws.recv())
+                headers = _headers(payload)
+                assert payload["path"] == "/headers"
+                assert headers["authorization"] == "Bearer same"
+                assert headers["x-session"] == "1"
+                assert headers["cookie"] == "jar=1"
+                assert ws.status_code == 101
+                assert ws.url == ws_base + "/headers"
+
+
+def test_websocket_redirect_cross_origin_drops_credentials(ws_base) -> None:
+    target = ws_server.make_ws_server()
+    thread = ws_server.start_ws_server(target)
+    try:
+        target_port = target.server_address[1]
+        target_url = f"ws://localhost:{target_port}/headers"
+        with Session(
+            impersonate="chrome_155",
+            headers={
+                "authorization": "Bearer secret",
+                "proxy-authorization": "Basic xyz",
+                "cookie": "explicit=1",
+            },
+            timeout=10,
+        ) as session:
+            session.cookies.set("originjar", "old", domain="127.0.0.1", path="/")
+            session.cookies.set("newhost", "1", domain="localhost", path="/")
+            redirect = (
+                ws_base + "/redirect-cross?to=" + quote(target_url, safe="")
+            )
+            with session.websocket(redirect, cookies={"extra": "2"}) as ws:
+                payload = json.loads(ws.recv())
+                headers = _headers(payload)
+                assert payload["path"] == "/headers"
+                assert "authorization" not in headers
+                assert "proxy-authorization" not in headers
+                assert headers["cookie"] == "newhost=1"
+                assert headers["host"] == f"localhost:{target_port}"
+                assert ws.url == target_url
+                assert ws.status_code == 101
+    finally:
+        target.shutdown()
+        target.server_close()
+        thread.join(timeout=5)
+
+
+def test_websocket_rejects_wss_to_ws_downgrade(wss_base, ws_base) -> None:
+    downgrade = wss_base + "/redirect?to=" + quote(ws_base + "/echo", safe="")
+    with Session(impersonate="chrome_155", verify=str(CERT), timeout=10) as session:
+        with pytest.raises(DamnedRedirectError, match="refusing wss -> ws redirect"):
+            session.websocket(downgrade)
+
+
+def test_websocket_redirect_limit_and_opt_out(ws_base) -> None:
+    with Session(impersonate="chrome_155", timeout=10) as session:
+        with pytest.raises(DamnedRedirectError, match="exceeded 10 redirects"):
+            session.websocket(ws_base + "/redirect-loop")
+        with pytest.raises(DamnedRedirectError) as caught:
+            session.websocket(
+                ws_base + "/redirect?to=/echo", allow_redirects=False
+            )
+        assert caught.value.status == 302
+        assert caught.value.location == "/echo"
+
+
+def test_websocket_retries_transport_failure_once() -> None:
+    server = ws_server.make_ws_server()
+    thread = ws_server.start_ws_server(server)
+    try:
+        base = ws_server.ws_url(server)
+        with Session(impersonate="chrome_155", timeout=10) as session:
+            with session.websocket(base + "/flaky") as ws:
+                assert ws.status_code == 101
+                ws.send("retried")
+                assert ws.recv() == "retried"
+        assert server.flaky_attempts == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 

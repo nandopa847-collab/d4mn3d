@@ -15,7 +15,7 @@ with Session(impersonate="chrome_155") as s:
 
 ## Parámetros
 
-`websocket(url, *, headers=None, timeout=None, proxy=None, proxies=None, impersonate=None, origin=None, subprotocols=None, cookies=None, omit_headers=None, compression=True)`
+`websocket(url, *, headers=None, timeout=None, proxy=None, proxies=None, impersonate=None, origin=None, subprotocols=None, cookies=None, omit_headers=None, compression=True, allow_redirects=True, max_redirects=None)`
 
 - `origin=`: por defecto `http(s)://host[:puerto]`; `origin=""` omite la cabecera.
 - `subprotocols=`: lista o cadena; se valida que el servidor elija uno ofrecido.
@@ -23,6 +23,13 @@ with Session(impersonate="chrome_155") as s:
 - `proxy=`/`proxies=`: un mapa `proxies={"https": ...}` cubre también `wss://`.
 - `timeout=`: timeout del handshake y de las operaciones.
 - `compression=True` (defecto): ofrece `permessage-deflate`.
+- `allow_redirects=True` y `max_redirects=` (10 por defecto): comportamiento del handshake ante redirecciones.
+
+## Redirecciones y reintentos
+
+El handshake sigue redirecciones `301`/`302`/`303`/`307`/`308` hasta `max_redirects` (10 por defecto). Cada salto recalcula cookies, proxy y cabeceras de navegación; al cambiar de origen se quitan `authorization`, `cookie`, `proxy-authorization` y `host`. Una redirección `wss://` → `ws://` se rechaza. Con `allow_redirects=False` se lanza `DamnedRedirectError` con `.status` y `.location`.
+
+Si el fallo ocurre en el transporte antes de recibir el `101` (EOF, reset de conexión), se reintenta una vez; los errores TLS, proxy, timeout o de respuesta HTTP no se reintentan.
 
 ## Compresión
 
@@ -43,7 +50,7 @@ with s.websocket("wss://example.com/ws") as ws:
 - Iteración: `for message in ws:` recibe mensajes hasta que el servidor cierre.
 - Propiedades: `status_code`, `headers`, `raw_headers`, `url`, `conn_info`, `subprotocol`, `compression`, `extensions`.
 
-Los `Set-Cookie` del handshake se guardan en `session.cookies`. Al cerrar la sesión se cierran los WebSockets abiertos. El handshake no hace reintentos ni redirecciones.
+Los `Set-Cookie` del handshake se guardan en `session.cookies`. Al cerrar la sesión se cierran los WebSockets abiertos. El handshake sigue redirecciones y reintenta fallos de transporte según se describe arriba.
 
 ## Async
 
@@ -61,6 +68,7 @@ async with AsyncSession(impersonate="safari_27_0") as s:
 ## Errores
 
 - `WebSocketClosed` (con `.code` y `.reason`) cuando el socket se cierra, propio o del servidor.
+- `DamnedRedirectError` si no se siguen redirecciones, si se supera `max_redirects` o si se intenta `wss` → `ws`; en el primer caso expone `status` y `location`.
 - `DamnedTLSError`, `DamnedProxyError`, `DamnedConnectError`, `DamnedTimeout` y el resto de `Damned*` en el handshake.
 
 El cierre iniciado por el servidor se expone al recibir la trama de cierre o al iterar. Un mensaje puede ocupar hasta 64 MiB.

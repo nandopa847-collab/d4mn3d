@@ -22,6 +22,8 @@ Reglas:
 - Al cambiar de host se quitan `authorization`, `cookie`, `proxy-authorization` y `host`.
 - Cada salto recalcula `referer`, `sec-fetch-site`, `sec-fetch-user` y `origin`.
 
+Los WebSockets siguen las mismas reglas en el handshake (`allow_redirects=`, `max_redirects=`, sin `wss` → `ws`); ver [WebSockets](websockets.md#redirecciones-y-reintentos).
+
 Para no seguir redirecciones:
 
 ```python

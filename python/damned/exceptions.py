@@ -36,6 +36,9 @@ class DamnedError(Exception):
         self.message = message or ""
         self.url = url
         self.kind = kind
+        # Solo en kind "redirect": status HTTP y Location sin seguir.
+        self.status: Optional[int] = None
+        self.location: Optional[str] = None
         super().__init__(self.message)
 
     def __str__(self) -> str:  # pragma: no cover - trivial
@@ -102,6 +105,7 @@ class HTTPError(DamnedError):
 
 
 _KNOWN_KINDS = (
+    "redirect",
     "too_many_redirects",
     "timeout",
     "connect",
@@ -114,6 +118,7 @@ _KNOWN_KINDS = (
 )
 
 _KIND_TO_EXC = {
+    "redirect": DamnedRedirectError,
     "timeout": DamnedTimeout,
     "connect": DamnedConnectError,
     "tls": DamnedTLSError,
@@ -182,6 +187,7 @@ def parse_error(text: Optional[str]) -> ErrorPayload:
 
 
 _KIND_DEFAULTS = {
+    "redirect": "redirect",
     "timeout": "timeout",
     "connect": "connect",
     "tls": "tls",
@@ -216,7 +222,25 @@ def error_from_payload(
             message = _KIND_DEFAULTS.get(resolved_kind, resolved_kind)
         else:
             message = "unknown: request failed without an error message"
-    return cls(message, url=effective_url, kind=resolved_kind or None)
+    exc = cls(message, url=effective_url, kind=resolved_kind or None)
+    if resolved_kind == "redirect" and text:
+        # parse_error conserva la tupla pública de 3 campos; los metadatos de
+        # redirección se leen aparte del mismo JSON.
+        try:
+            raw = _json.loads(str(text))
+        except (TypeError, ValueError):
+            raw = None
+        if isinstance(raw, dict):
+            try:
+                status = int(raw.get("status") or 0)
+            except (TypeError, ValueError):
+                status = 0
+            if status:
+                exc.status = status
+            location = raw.get("location")
+            if location:
+                exc.location = str(location)
+    return exc
 
 
 def error_from_message(message: str, url: Optional[str] = None) -> DamnedError:

@@ -114,6 +114,8 @@ websocket(
     cookies=None,
     omit_headers=None,
     compression=True,
+    allow_redirects=True,
+    max_redirects=None,
 )
 ```
 

@@ -7,13 +7,14 @@ import argparse
 import base64
 import hashlib
 import json
+import socket
 import socketserver
 import ssl
 import struct
 import sys
 import threading
 import zlib
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -136,12 +137,59 @@ class WSHandler(socketserver.BaseRequestHandler):
                 headers.append((name.strip(), value.strip()))
             header_map = {name.lower(): value for name, value in headers}
             parts = request_line.decode("latin-1").split()
-            path = urlsplit(parts[1]).path if len(parts) >= 2 else "/"
+            target_url = urlsplit(parts[1]) if len(parts) >= 2 else urlsplit("/")
+            path = target_url.path
+            query = parse_qs(target_url.query)
             key = header_map.get("sec-websocket-key", "")
             if not key or header_map.get("upgrade", "").lower() != "websocket":
                 wfile.write(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n")
                 wfile.flush()
                 return
+            if path.startswith("/redirect"):
+                if path.startswith("/redirect-loop"):
+                    location = "/redirect-loop"
+                elif path.startswith("/redirect-relative"):
+                    location = "headers"
+                elif path.startswith("/redirect307"):
+                    location = (query.get("to") or ["/echo"])[0]
+                elif path.startswith("/redirect-cross"):
+                    location = (query.get("to") or [""])[0]
+                else:
+                    location = (query.get("to") or ["/echo"])[0]
+                if not location or "\r" in location or "\n" in location:
+                    wfile.write(
+                        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n"
+                    )
+                    wfile.flush()
+                    return
+                reason = (
+                    "307 Temporary Redirect"
+                    if path.startswith("/redirect307")
+                    else "302 Found"
+                )
+                wfile.write(
+                    (
+                        f"HTTP/1.1 {reason}\r\nLocation: {location}\r\n"
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    ).encode("latin-1")
+                )
+                wfile.flush()
+                return
+            if path.startswith("/flaky"):
+                with self.server.flaky_lock:
+                    self.server.flaky_attempts += 1
+                    attempt = self.server.flaky_attempts
+                if attempt == 1:
+                    # Corta la primera conexión con RST antes de responder.
+                    try:
+                        sock.setsockopt(
+                            socket.SOL_SOCKET,
+                            socket.SO_LINGER,
+                            struct.pack("ii", 1, 0),
+                        )
+                    except OSError:
+                        pass
+                    return
             if path.startswith("/reject"):
                 wfile.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 wfile.flush()
@@ -302,6 +350,8 @@ class WSServer(socketserver.ThreadingTCPServer):
         self.ssl_context = ssl_context
         self.quiet = quiet
         self.alpn: list[str] = []
+        self.flaky_attempts = 0
+        self.flaky_lock = threading.Lock()
         super().__init__(address, WSHandler)
 
     def get_request(self):

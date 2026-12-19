@@ -15,7 +15,7 @@ from datetime import timedelta
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
 
-from ._ffi import _Lib, get_lib
+from ._ffi import _Lib, _encode_fields, get_lib
 from .cookies import CookieJar, registrable_domain
 from .diagnose import DEFAULT_DIAGNOSE_URL, Diagnosis, diagnose_payload
 from .exceptions import (
@@ -110,6 +110,35 @@ def _url_origin(url: str) -> str:
     if port is not None and not default:
         return f"{scheme}://{host}:{port}"
     return f"{scheme}://{host}"
+
+
+def _ws_origin(url: str) -> str:
+    """Origen normalizado de una URL ws:// o wss:// (puertos por defecto incluidos)."""
+
+    try:
+        parts = urlsplit(url)
+        scheme = (parts.scheme or "").lower()
+        host = (parts.hostname or "").lower()
+        port = parts.port
+    except ValueError:
+        return ""
+    if scheme not in ("ws", "wss") or not host:
+        return ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port is None:
+        port = 443 if scheme == "wss" else 80
+    default = (scheme == "ws" and port == 80) or (scheme == "wss" and port == 443)
+    return f"{scheme}://{host}" if default else f"{scheme}://{host}:{port}"
+
+
+def _ws_authority(url: str) -> str:
+    """host[:puerto] sin el puerto por defecto de ws/wss."""
+
+    origin = _ws_origin(url)
+    if not origin:
+        return ""
+    return origin.split("://", 1)[1]
 
 
 def _ws_default_origin(url: str) -> str:
@@ -598,21 +627,38 @@ def _to_ms(value: Any) -> int:
     return int(round(seconds * 1000))
 
 
+_HTTP_VERSION_ALIASES = {
+    "": "auto",
+    "auto": "auto",
+    "1": "1.1",
+    "1.1": "1.1",
+    "http/1.1": "1.1",
+    "http1": "1.1",
+    "h1": "1.1",
+    "2": "2",
+    "2.0": "2",
+    "http/2": "2",
+    "http/2.0": "2",
+    "h2": "2",
+    "3": "3",
+    "3.0": "3",
+    "http/3": "3",
+    "http/3.0": "3",
+    "h3": "3",
+    "3only": "3only",
+    "h3only": "3only",
+    "http/3only": "3only",
+    "http/3-only": "3only",
+}
+
+
 def _normalize_http_version(value: Any) -> str:
     if value is None:
         return "auto"
-    text = str(value).strip().lower()
-    if text in ("", "auto"):
-        return "auto"
-    if text in ("1", "1.1", "http/1.1", "http1", "h1"):
-        return "1.1"
-    if text in ("2", "2.0", "http/2", "http/2.0", "h2"):
-        return "2"
-    if text in ("3", "3.0", "http/3", "http/3.0", "h3"):
-        return "3"
-    if text in ("3only", "h3only", "http/3only", "http/3-only"):
-        return "3only"
-    return text
+    if type(value) is not str:
+        value = str(value)
+    text = value.strip().lower()
+    return _HTTP_VERSION_ALIASES.get(text, text)
 
 
 def _as_list(value: Any) -> List[Any]:
@@ -749,6 +795,13 @@ class Session:
         proxy: Optional[Any] = None,
         proxies: Any = None,
     ) -> str:
+        if (
+            proxy is None
+            and proxies is None
+            and self.proxies is None
+            and self.proxy is None
+        ):
+            return ""
         if proxy is not None:
             return self._rotate_proxy(proxy)
         explicit = _scheme_proxy(proxies, url)
@@ -803,7 +856,10 @@ class Session:
             raise DamnedError("session is closed")
 
         method = str(method).upper()
-        target = _apply_params(str(url), params)
+        if params is None:
+            target = url if type(url) is str else str(url)
+        else:
+            target = _apply_params(str(url), params)
 
         if content is not None:
             if data is not None:
@@ -813,10 +869,12 @@ class Session:
             else:
                 data = str(content)
 
-        pairs = _headers_to_pairs(headers)
+        pairs = [] if headers is None else _headers_to_pairs(headers)
         if files:
             body = _prepare_multipart(data, files)
             content_type = body.content_type
+        elif data is None and json is None:
+            body, content_type = b"", None
         else:
             body, content_type = _encode_body(data, json)
         if content_type and not _has_header(pairs, "content-type"):
@@ -826,18 +884,22 @@ class Session:
         if referer is not None and not _has_header(pairs, "referer"):
             pairs.append(("referer", str(referer)))
 
-        extra_cookies = _cookie_pairs(cookies)
+        extra_cookies = None if cookies is None else _cookie_pairs(cookies)
         if max_redirects is None:
             max_redirects = self.max_redirects
         else:
             max_redirects = int(max_redirects)
-        request_timeout, request_connect_timeout = _split_timeout(
-            timeout, self._connect_timeout
-        )
-        if request_timeout is None:
+        if timeout is None:
             request_timeout = self.timeout
-        if request_connect_timeout is None:
             request_connect_timeout = self._connect_timeout
+        else:
+            request_timeout, request_connect_timeout = _split_timeout(
+                timeout, self._connect_timeout
+            )
+            if request_timeout is None:
+                request_timeout = self.timeout
+            if request_connect_timeout is None:
+                request_connect_timeout = self._connect_timeout
         request_http_version = kwargs.pop("http_version", None)
         if mode is not None:
             kwargs["mode"] = str(mode)
@@ -877,6 +939,26 @@ class Session:
                     target=_watch, name="damned-cancel", daemon=True
                 )
                 watcher.start()
+
+        if watcher is None and retry_count == 0 and self._solver is None and scope is None:
+            return self._send(
+                method,
+                target,
+                pairs,
+                body,
+                timeout=request_timeout,
+                connect_timeout=request_connect_timeout,
+                allow_redirects=allow_redirects,
+                stream=stream,
+                proxy=proxy,
+                proxies=proxies,
+                max_redirects=max_redirects,
+                http_version=request_http_version,
+                cookies_extra=extra_cookies,
+                impersonate=impersonate,
+                cancel_scope=scope,
+                **kwargs,
+            )
 
         try:
             idempotent = method in {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"}
@@ -985,7 +1067,7 @@ class Session:
         omit_headers: List[str] = []
 
         browser_headers = self.default_headers and self._uses_fetch_headers
-        if any(name.lower().startswith("sec-fetch-") for name, _ in headers):
+        if headers and any(name.lower().startswith("sec-fetch-") for name, _ in headers):
             browser_headers = True
 
         fixed_proxy = proxy
@@ -1143,58 +1225,55 @@ class Session:
         if self._closed or self._handle is None:
             raise DamnedError("session is closed")
 
-        pairs = _headers_to_pairs(headers)
+        pairs = headers if headers is not None else []
         body = data if data is not None else b""
         stream_body = body if isinstance(body, _StreamBody) else None
-        omit = [str(name).lower() for name in (omit_headers or ())]
-        omit_set = set(omit)
+        if omit_headers:
+            omit = [str(name).lower() for name in omit_headers]
+            omit_set = set(omit)
+        else:
+            omit = None
+            omit_set = set()
 
-        session_pairs = _headers_to_pairs(self.headers)
-        request_names = {name.lower() for name, _ in pairs}
-        merged = [
-            (name, value)
-            for name, value in session_pairs
-            if name.lower() not in omit_set and name.lower() not in request_names
-        ] + pairs
+        session_headers = self.headers
+        if session_headers:
+            session_pairs = _headers_to_pairs(session_headers)
+        else:
+            session_pairs = []
+        if not session_pairs and not omit_headers:
+            merged = list(pairs) if pairs else []
+        else:
+            request_names = {name.lower() for name, _ in pairs}
+            merged = [
+                (name, value)
+                for name, value in session_pairs
+                if name.lower() not in omit_set and name.lower() not in request_names
+            ] + list(pairs)
 
-        if not _has_header(merged, "cookie"):
+        if (cookies_extra or self.cookies) and not _has_header(merged, "cookie"):
             jar_pairs = self.cookies.pairs_for(url)
-            extra_pairs = list(cookies_extra or ())
-            if jar_pairs or extra_pairs:
+            extra_pairs = list(cookies_extra) if cookies_extra else []
+            if jar_pairs and extra_pairs:
                 overridden = {name for name, _ in extra_pairs}
                 cookie_pairs = [
                     (name, value)
                     for name, value in jar_pairs
                     if name not in overridden
                 ] + extra_pairs
+            else:
+                cookie_pairs = jar_pairs or extra_pairs
+            if cookie_pairs:
                 merged.append(("cookie", _cookie_header(cookie_pairs)))
 
-        payload: Dict[str, Any] = {
-            "method": str(method).upper(),
-            "url": url,
-            "headers": [[name, value] for name, value in merged],
-            "body_b64": (
-                ""
-                if stream_body is not None
-                else (base64.b64encode(body).decode("ascii") if body else "")
-            ),
-            "timeout_ms": _to_ms(self.timeout if timeout is None else timeout),
-            "connect_timeout_ms": _to_ms(
-                self._connect_timeout
-                if connect_timeout is None
-                else connect_timeout
-            ),
-            "allow_redirects": False,
-            "max_redirects": 0,
-            "proxy": proxy if proxy is not None else "",
-            "http_version": _normalize_http_version(
-                http_version or self.http_version
-            ),
-            "stream": bool(stream),
-        }
-        if omit:
-            payload["omit_headers"] = omit
-        payload.update(kwargs)
+        if stream_body is not None or not body:
+            body_b64 = ""
+        else:
+            body_b64 = base64.b64encode(body).decode("ascii")
+        timeout_ms = _to_ms(self.timeout if timeout is None else timeout)
+        connect_ms = _to_ms(
+            self._connect_timeout if connect_timeout is None else connect_timeout
+        )
+        version = _normalize_http_version(http_version or self.http_version)
 
         native_handle = self._handle_for(impersonate)
         cancel_id: Optional[str] = None
@@ -1209,7 +1288,53 @@ class Session:
                 raise DamnedCancelled(
                     "request was cancelled", url=url, kind="cancelled"
                 )
-            payload["cancel_id"] = cancel_id
+
+        # Fast path: the usual request needs no dict payload nor extra keys.
+        raw_payload: Optional[bytes] = None
+        if (
+            stream_body is None
+            and not omit
+            and not kwargs
+            and cancel_id is None
+        ):
+            try:
+                raw_payload = _encode_fields(
+                    str(method).upper(),
+                    url,
+                    merged,
+                    body_b64,
+                    timeout_ms,
+                    connect_ms,
+                    False,
+                    0,
+                    proxy if proxy is not None else "",
+                    version,
+                    bool(stream),
+                )
+            except TypeError:
+                raw_payload = None
+
+        payload: Optional[Dict[str, Any]] = None
+        if raw_payload is None:
+            payload = {
+                "method": str(method).upper(),
+                "url": url,
+                "headers": merged,
+                "body_b64": body_b64,
+                "timeout_ms": timeout_ms,
+                "connect_timeout_ms": connect_ms,
+                "allow_redirects": False,
+                "max_redirects": 0,
+                "proxy": proxy if proxy is not None else "",
+                "http_version": version,
+                "stream": bool(stream),
+            }
+            if omit:
+                payload["omit_headers"] = omit
+            if kwargs:
+                payload.update(kwargs)
+            if cancel_id is not None:
+                payload["cancel_id"] = cancel_id
 
         run: Optional[_UploadRun] = None
         handle: Optional[int] = None
@@ -1217,6 +1342,7 @@ class Session:
         upload_handed_off = False
         try:
             if stream_body is not None:
+                assert payload is not None
                 stream_body.start_attempt()
                 upload_handle = self._lib.upload_new()
                 try:
@@ -1231,7 +1357,11 @@ class Session:
                 if stream_body.content_length is not None:
                     payload["content_length"] = int(stream_body.content_length)
 
-            handle = self._lib.request(native_handle, payload)
+            if raw_payload is not None:
+                handle = self._lib.request_raw(native_handle, raw_payload, url)
+            else:
+                assert payload is not None
+                handle = self._lib.request(native_handle, payload)
             if upload_handle is not None:
                 upload_handed_off = True
             if run is not None:
@@ -1249,7 +1379,7 @@ class Session:
             body_done = bool(meta.get("eof"))
 
             for name, value in raw_headers:
-                if name.lower() == "set-cookie":
+                if name == "set-cookie" or name.lower() == "set-cookie":
                     self.cookies.set_from_set_cookie(value, final_url)
 
             on_close = None
@@ -1271,6 +1401,7 @@ class Session:
                     _lib=self._lib,
                     _handle=None,
                     _on_close=None,
+                    _owned=True,
                 )
                 if on_close is not None:
                     on_close()
@@ -1287,6 +1418,7 @@ class Session:
                 _handle=handle,
                 _on_close=on_close,
                 _prefix=prefix,
+                _owned=True,
             )
             handle = None  # ownership moved to Response
             return response
@@ -1346,11 +1478,15 @@ class Session:
         cookies: Any = None,
         omit_headers: Any = None,
         compression: bool = True,
+        allow_redirects: bool = True,
+        max_redirects: Optional[int] = None,
     ) -> Any:
         """Open a WebSocket (ws:// or wss://) with the session's profile.
 
         ``compression=True`` offers ``permessage-deflate`` and negotiates it when
         the server accepts; pass ``compression=False`` to disable the offer.
+        Sigue redirecciones HTTP hasta ``max_redirects`` (10 por defecto) y
+        recalcula cookies, proxy y cabeceras por salto.
         """
 
         if self._closed or self._handle is None:
@@ -1369,39 +1505,34 @@ class Session:
             raise DamnedError(
                 f"invalid websocket url: {raw_url}", url=raw_url, kind="invalid_url"
             )
+        if max_redirects is None:
+            max_redirects = self.max_redirects
+        max_redirects = int(max_redirects)
+        if max_redirects < 0:
+            raise ValueError("max_redirects cannot be negative")
 
         pairs = _headers_to_pairs(headers)
         omit = [str(name).lower() for name in (omit_headers or ())]
         omit_set = set(omit)
         session_pairs = _headers_to_pairs(self.headers)
         request_names = {name.lower() for name, _ in pairs}
-        merged: _HeaderPairs = [
+        base_pairs: _HeaderPairs = [
             (name, value)
             for name, value in session_pairs
             if name.lower() not in omit_set and name.lower() not in request_names
         ] + pairs
-
-        if not _has_header(merged, "cookie"):
-            jar_pairs = self.cookies.pairs_for(raw_url)
-            extra_pairs = list(_cookie_pairs(cookies))
-            if jar_pairs or extra_pairs:
-                overridden = {name for name, _ in extra_pairs}
-                cookie_pairs = [
-                    (name, value)
-                    for name, value in jar_pairs
-                    if name not in overridden
-                ] + extra_pairs
-                merged.append(("cookie", _cookie_header(cookie_pairs)))
+        explicit_cookie = _has_header(base_pairs, "cookie")
+        active_cookies: Optional[List[Tuple[str, str]]] = list(_cookie_pairs(cookies))
 
         if origin is not None:
             if origin == "":
-                merged = _drop_headers(merged, "origin")
+                base_pairs = _drop_headers(base_pairs, "origin")
             else:
-                merged = _set_header(merged, "origin", str(origin))
-        elif not _has_header(merged, "origin"):
+                base_pairs = _set_header(base_pairs, "origin", str(origin))
+        elif not _has_header(base_pairs, "origin"):
             default_origin = _ws_default_origin(raw_url)
             if default_origin:
-                merged.append(("origin", default_origin))
+                base_pairs.append(("origin", default_origin))
 
         offered: List[str] = []
         if subprotocols is not None:
@@ -1417,11 +1548,18 @@ class Session:
             if not offered:
                 raise ValueError("subprotocols cannot be empty")
             for token in offered:
-                if any(ord(ch) <= 0x20 or ord(ch) >= 0x7F or ch in '()<>@,:;\\"/[]?={}' for ch in token):
+                if any(
+                    ord(ch) <= 0x20
+                    or ord(ch) >= 0x7F
+                    or ch in '()<>@,:;\\"/[]?={}'
+                    for ch in token
+                ):
                     raise ValueError(f"invalid websocket subprotocol: {token!r}")
-            merged = _set_header(merged, "sec-websocket-protocol", ", ".join(offered))
+            base_pairs = _set_header(
+                base_pairs, "sec-websocket-protocol", ", ".join(offered)
+            )
         else:
-            for name, value in merged:
+            for name, value in base_pairs:
                 if name.lower() == "sec-websocket-protocol":
                     offered.extend(
                         token.strip() for token in value.split(",") if token.strip()
@@ -1435,21 +1573,94 @@ class Session:
         if request_connect_timeout is None:
             request_connect_timeout = self._connect_timeout
 
-        ws_proxy = self._proxy_for_url(raw_url, proxy, proxies)
-        config: Dict[str, Any] = {
-            "url": raw_url,
-            "headers": [[name, value] for name, value in merged],
-            "timeout_ms": _to_ms(request_timeout),
-            "connect_timeout_ms": _to_ms(request_connect_timeout),
-            "proxy": ws_proxy,
-            "proxy_override": True,
-            "compression": bool(compression),
-        }
-        if omit:
-            config["omit_headers"] = omit
-
         native_handle = self._handle_for(impersonate)
-        handle = self._lib.ws_open(native_handle, config)
+        current_url = raw_url
+        current_scheme = scheme
+        current_omit = list(omit)
+        redirects = 0
+
+        while True:
+            hop_pairs = list(base_pairs)
+            if not explicit_cookie:
+                jar_pairs = self.cookies.pairs_for(current_url)
+                extra_pairs = list(active_cookies or ())
+                if jar_pairs or extra_pairs:
+                    overridden = {name for name, _ in extra_pairs}
+                    cookie_pairs = [
+                        (name, value)
+                        for name, value in jar_pairs
+                        if name not in overridden
+                    ] + extra_pairs
+                    hop_pairs.append(("cookie", _cookie_header(cookie_pairs)))
+
+            hop_proxy = self._proxy_for_url(current_url, proxy, proxies)
+            config: Dict[str, Any] = {
+                "url": current_url,
+                "headers": [[name, value] for name, value in hop_pairs],
+                "timeout_ms": _to_ms(request_timeout),
+                "connect_timeout_ms": _to_ms(request_connect_timeout),
+                "proxy": hop_proxy,
+                "proxy_override": True,
+                "compression": bool(compression),
+                "follow_redirects": False,
+            }
+            if current_omit:
+                config["omit_headers"] = current_omit
+
+            try:
+                handle = self._lib.ws_open(native_handle, config)
+            except DamnedRedirectError as exc:
+                location = getattr(exc, "location", None)
+                if not allow_redirects or not location:
+                    raise
+                if redirects >= max_redirects:
+                    raise DamnedRedirectError(
+                        f"exceeded {max_redirects} redirects", url=current_url
+                    ) from None
+                next_url = urljoin(current_url, str(location))
+                try:
+                    next_parts = urlsplit(next_url)
+                    next_scheme = (next_parts.scheme or "").lower()
+                except ValueError:
+                    next_scheme = ""
+                if next_scheme not in ("ws", "wss") or not next_parts.hostname:
+                    raise DamnedRedirectError(
+                        f"invalid websocket redirect: {location}", url=current_url
+                    ) from None
+                if current_scheme == "wss" and next_scheme == "ws":
+                    raise DamnedRedirectError(
+                        "refusing wss -> ws redirect", url=next_url
+                    ) from None
+                if _ws_origin(current_url) != _ws_origin(next_url):
+                    # Cambio de origen: descarta credenciales y cookies explícitas.
+                    base_pairs = _drop_headers(
+                        base_pairs,
+                        "authorization",
+                        "proxy-authorization",
+                        "cookie",
+                        "host",
+                    )
+                    explicit_cookie = False
+                    active_cookies = None
+                    for default_name in (
+                        "authorization",
+                        "proxy-authorization",
+                        "cookie",
+                        "host",
+                    ):
+                        if (
+                            _has_header(self.headers, default_name)
+                            and default_name not in current_omit
+                        ):
+                            current_omit.append(default_name)
+                elif _ws_authority(current_url) != _ws_authority(next_url):
+                    base_pairs = _drop_headers(base_pairs, "host")
+                current_url = next_url
+                current_scheme = next_scheme
+                redirects += 1
+                continue
+            break
+
         handed_off = False
         try:
             info = self._lib.ws_info(handle)
@@ -1464,17 +1675,17 @@ class Session:
                 if not selected or "," in selected or selected not in offered:
                     raise DamnedError(
                         f"websocket: server selected unoffered subprotocol {selected!r}",
-                        url=raw_url,
+                        url=current_url,
                         kind="connect",
                     )
             for name, value in raw_headers:
                 if str(name).lower() == "set-cookie":
-                    self.cookies.set_from_set_cookie(str(value), raw_url)
+                    self.cookies.set_from_set_cookie(str(value), current_url)
 
             ws = WebSocket(
                 self._lib,
                 handle,
-                raw_url,
+                current_url,
                 info,
                 timeout=request_timeout,
                 on_close=self._unregister_websocket,

@@ -25,7 +25,7 @@ except DamnedError as exc:
 | `DamnedConnectError` | Fallo de DNS, TCP o socket. |
 | `DamnedTLSError` | Fallo de handshake TLS, certificado o ALPN. |
 | `DamnedProxyError` | Fallo del proxy (conexión, autenticación, túnel o falta de CONNECT-UDP). |
-| `DamnedRedirectError` | Demasiadas redirecciones o redirección prohibida (`https` → `http`). |
+| `DamnedRedirectError` | Demasiadas redirecciones, redirección prohibida (`https` → `http`, `wss` → `ws`) o redirección no seguida con `allow_redirects=False`. |
 | `DamnedCancelled` | Petición cancelada con `cancel_event` o cancelación de tarea async. |
 | `WebSocketClosed` | Socket WebSocket cerrado (tiene `.code` y `.reason`). |
 | `HTTPError` | `Response.raise_for_status()` en estados 400–599 (tiene `.response`). |
@@ -39,7 +39,7 @@ class DamnedError(Exception):
     kind: Optional[str]
 ```
 
-Kinds nativos: `too_many_redirects`, `timeout`, `connect`, `tls`, `proxy`, `invalid_url`, `read`, `cancelled`, `unknown`.
+Kinds nativos: `redirect`, `too_many_redirects`, `timeout`, `connect`, `tls`, `proxy`, `invalid_url`, `read`, `cancelled`, `unknown`. Con kind `redirect` (redirección no seguida en una petición o WebSocket), `DamnedRedirectError` expone además `.status` y `.location`.
 
 ## `HTTPError`
 

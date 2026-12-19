@@ -15,6 +15,10 @@ type Error struct {
 	Msg   string
 	URL   string
 	Cause error
+	// Status y Location describen una respuesta de redirección cuando el
+	// llamante pidió no seguirla (kind "redirect").
+	Status   int
+	Location string
 }
 
 func (e *Error) Error() string {
