@@ -236,7 +236,8 @@ void   damned_free_string(char* p);
 ```
 
 **Envoltorio de error:** lo que devuelven `damned_session_error`, `damned_response_error` y
-`damned_last_error` es JSON: `{"kind":"...","msg":"...","url":"..."}`.
+`damned_last_error` es JSON: `{"kind":"...","msg":"...","url":"..."}`. Cuando el error es
+una redirección no seguida (`kind:"redirect"`) puede llevar además `"status"` y `"location"`.
 **Sin error devuelven la cadena vacía `""`** (nunca un JSON con `kind:""`): así lo
 implementa el puente y así debe esperarlo Python. Una cadena plana NO es válida
 cuando hay error. `damned_last_error` cubre el caso en que `damned_session_new`
@@ -253,20 +254,21 @@ existiendo para quien prefiera ir campo a campo (y para el modo streaming).
 [8 bytes, u64 LE: longitud de la metadata][metadata][cuerpo]
 ```
 
-Metadata, little endian:
+Metadata actual (formato v2, little endian):
 
 | campo | tipo |
 |---|---|
-| flags | u8 — bit0: cuerpo completo incluido, bit1: hay error |
+| flags | u8 — bit0: cuerpo completo incluido, bit1: hay error, bit2: formato v2 |
 | status | i32 |
-| nº de headers | u32 |
-| headers | u32 largo + nombre, u32 largo + valor (bytes crudos, latin-1) |
-| url final | u32 largo + UTF-8 |
-| proto | u32 largo + UTF-8 |
-| tls_version, cipher_suite, alpn, server_name, ja3, profile | u32 largo + UTF-8 cada uno |
+| headers | u32 largo del blob + `nombre\0valor\0nombre\0valor...` (bytes crudos, latin-1; `\0` separa nombre de valor y también separa pares) |
+| campos fijos | u32 largo del blob + 8 cadenas separadas por `\0`: url final, proto, tls_version, cipher_suite, alpn, server_name, ja3, profile (UTF-8) |
 | resumed | u8 (0/1) |
 | ech | u8 (0/1) |
 | error | u32 largo + UTF-8 (solo si flags bit1) |
+
+El formato v1 (sin bit2) usaba `u32 nº de headers` y cada string con `u32 largo + bytes`;
+Python todavía lo acepta al leer metadata de librerías antiguas, pero el puente actual
+siempre emite v2.
 
 El cuerpo solo viaja con la metadata cuando la petición vino con `stream: false`
 y `Content-Length` es conocido y <= 64 KiB: así una respuesta de streaming nunca
@@ -345,7 +347,9 @@ Campos desconocidos se ignoran (forward-compat).
   "proxy": "",
   "proxy_override": true,
   "omit_headers": ["sec-fetch-user"],
-  "compression": true
+  "compression": true,
+  "follow_redirects": false,
+  "max_redirects": 10
 }
 ```
 
@@ -370,8 +374,8 @@ async with AsyncSession(impersonate="safari_27_0") as s:
 Requisitos:
 - `damned/_ffi.py`: carga del `.so` (busca en `DAMNED_LIB`, luego `dist/`, luego junto al paquete), declara `argtypes/restype`, envuelve strings y handles.
 - `Response`: `.status_code`, `.headers` (case-insensitive, multi-valor), `.content` (bytes), `.text` (decodifica por charset del header o utf-8), `.json()`, `.url`, `.http_version`, `.conn_info`, `.ok`, `.raise_for_status()`, `.iter_content(chunk_size)`, `.iter_lines()`, `.cookies`, `.history`, `.elapsed`, `.close()`, y de contexto.
-- Errores: `DamnedError` base; `DamnedTimeout`, `DamnedConnectError`, `DamnedTLSError`, `DamnedProxyError`, `DamnedRedirectError`, `DamnedCancelled`, `WebSocketClosed` (con `.code` y `.reason`); `raise_for_status` lanza `HTTPError` con `.response`.
-- WebSocket: `Session.websocket(url, ...)` y `AsyncSession.websocket(url, ...)` (`ws://`/`wss://`) devuelven `WebSocket` y `AsyncWebSocket`. Heredan headers/cookies/`proxy=`/`proxies=`/timeout de la sesión; aceptan `headers=`, `origin=` (por defecto `http(s)://host[:puerto]`, `""` lo omite), `subprotocols=`, `cookies=`, `proxy=`, `proxies=`, `timeout=`, `impersonate=`, `omit_headers=` y `compression=` (bool, por defecto `True`). Validan el subprotocolo elegido por el servidor y aplican los `Set-Cookie` del handshake al jar. En `proxies=` un mapa `https` cubre `wss://` y `http` cubre `ws://`. Al cerrar la sesión se cierran los sockets abiertos. Métodos: `send`/`send_text`/`send_bytes`/`send_json`/`ping`/`pong`/`recv`/`recv_frame`/`recv_json`/`close`, iteración, context managers, `.status_code`, `.headers`, `.raw_headers`, `.conn_info`, `.subprotocol`, `.compression`, `.extensions`, `.closed`, `.close_code`, `.close_reason`.
+- Errores: `DamnedError` base; `DamnedTimeout`, `DamnedConnectError`, `DamnedTLSError`, `DamnedProxyError`, `DamnedRedirectError`, `DamnedCancelled`, `WebSocketClosed` (con `.code` y `.reason`); `raise_for_status` lanza `HTTPError` con `.response`. Con `kind="redirect"`, `DamnedRedirectError` expone `.status` y `.location`.
+- WebSocket: `Session.websocket(url, ...)` y `AsyncSession.websocket(url, ...)` (`ws://`/`wss://`) devuelven `WebSocket` y `AsyncWebSocket`. Heredan headers/cookies/`proxy=`/`proxies=`/timeout de la sesión; aceptan `headers=`, `origin=` (por defecto `http(s)://host[:puerto]`, `""` lo omite), `subprotocols=`, `cookies=`, `proxy=`, `proxies=`, `timeout=`, `impersonate=`, `omit_headers=`, `compression=` (bool, por defecto `True`), `allow_redirects=` y `max_redirects=`. Validan el subprotocolo elegido por el servidor y aplican los `Set-Cookie` del handshake al jar. En `proxies=` un mapa `https` cubre `wss://` y `http` cubre `ws://`. Al cerrar la sesión se cierran los sockets abiertos. Métodos: `send`/`send_text`/`send_bytes`/`send_json`/`ping`/`pong`/`recv`/`recv_frame`/`recv_json`/`close`, iteración, context managers, `.status_code`, `.headers`, `.raw_headers`, `.conn_info`, `.subprotocol`, `.compression`, `.extensions`, `.closed`, `.close_code`, `.close_reason`.
 - `Session.request(method, url, headers=..., data=..., json=..., content=..., params=..., auth=..., cookies=..., files=..., retries=..., retry_delay=..., max_redirects=..., referer=..., proxy=..., proxies=..., impersonate=..., timeout=..., cancel_event=..., mode=..., client_hints=..., **kw)` + atajos `get/post/put/patch/delete/head/options`. `Session` acepta además `proxies=`, `max_redirects=`, `retries=`, `retry_delay=`, `cookies=`, `impersonate=` por petición, `ech=`, `doh=`, `ech_config=` y cabeceras de sesión mutables (`session.headers` se fusiona bajo las de la petición en cada envío).
 - `params` → query string con `urllib.parse`; `json=` → body + `content-type: application/json`; `data=` dict → `application/x-www-form-urlencoded`; bytes/str → tal cual; `files=` → `multipart/form-data` (content-type adivinado por extensión si no se da).
 - Streaming de subida: `files=` y `data=<fichero/iterable>` se envían por trozos de 64 KiB a través de la tubería nativa (`body_upload`), sin cargar el archivo en memoria. Las fuentes seekable se rebobinan por intento (reintento o 307/308); una fuente no seekable no se puede repetir y lanza `DamnedError` en vez de enviar bytes truncados. Los bytes de `data=`/`content=` sí van en `body_b64`.

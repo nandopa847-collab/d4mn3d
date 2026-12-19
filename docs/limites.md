@@ -6,7 +6,7 @@ Lo que D4MN3D no hace o hace con un alcance concreto:
 
 - **0-RTT solo en HTTP/3.** En HTTP/3, `GET`/`HEAD` sin cuerpo pueden usar early data si el servidor lo acepta; si lo rechaza, la petición se reintenta sin 0-RTT. En TCP la reanudación TLS es 1-RTT.
 - **Alt-Svc solo en modo `auto`** y solo acepta alternativas `h3` del mismo host y mismo puerto que el origen. Las alternativas hacia otro host o puerto se ignoran; `Alt-Svc: clear` y `ma=0` desactivan la entrada. Los modos explícitos `"1.1"`, `"2"` y `"3"` no se cambian por Alt-Svc.
-- **ECH** solo aplica a perfiles con extensión ECH (Chrome y Firefox). En otros perfiles se ignora. Con ECH las conexiones no usan la cache de reanudación TLS. Si el servidor rechaza ECH se reintenta con la config de reintento si es válida; si no, se sigue sin ECH.
+- **ECH** solo aplica a perfiles con extensión ECH (Chrome y Firefox). En otros perfiles se ignora. ECH también usa la cache de reanudación TLS de la sesión: el PSK viaja dentro del ClientHelloInner. Si el servidor rechaza ECH se reintenta con la config de reintento si es válida; si no, se sigue sin ECH.
 - **Timeout de conexión en HTTP/2**: el dial de `fhttp2` no recibe el contexto de la petición; ahí se aplica el timeout de conexión de la sesión. El timeout de lectura sí es por petición.
 - **`timeout` es de inactividad**, no una duración máxima total: una descarga lenta pero que sigue recibiendo datos no expira.
 - **Descompresión**: `gzip`, `deflate`, `br` y `zstd` según el `Accept-Encoding` del perfil.
@@ -28,7 +28,7 @@ Lo que D4MN3D no hace o hace con un alcance concreto:
 ## WebSockets
 
 - El handshake es HTTP/1.1 con ALPN `http/1.1` (no hay WebSocket sobre HTTP/2 extendido).
-- Sin reintentos ni redirecciones en el handshake.
+- El handshake sigue redirecciones `301`/`302`/`303`/`307`/`308` hasta `max_redirects` (10 por defecto) y reintenta una vez fallos de transporte antes del `101`; TLS, proxy, timeout y errores HTTP no se reintentan. No permite `wss` → `ws` ni reenvía credenciales al cambiar de origen.
 - Tamaño máximo de mensaje: 64 MiB (descomprimido si hay compresión).
 - `wss://` usa TLS con la huella del perfil; `ws://` no lleva TLS.
 
