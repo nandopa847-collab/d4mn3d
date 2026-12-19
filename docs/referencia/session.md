@@ -54,6 +54,9 @@ Argumentos adicionales (`kwargs`):
 | `header_order` | Orden de cabeceras personalizado. |
 | `alpn` | Lista ALPN explícita. |
 | `ja3` | JA3 crudo que sustituye al perfil. |
+| `proxy_failover` | `False` desactiva el health-check de proxies (por defecto `True`). |
+| `proxy_cooldown` | Segundos que un proxy fallido permanece en cooldown (60 por defecto). |
+| `proxy_fail_threshold` | Fallos consecutivos de proxy antes de activarlo en cooldown (2 por defecto). |
 
 ## Propiedades
 
@@ -124,6 +127,10 @@ Devuelve un `WebSocket`. Ver [WebSockets](../guias/websockets.md).
 ### `diagnose(url=..., *, profile=None, timeout=None, headers=None, baseline=None)`
 
 Devuelve un `Diagnosis` comparando el fingerprint observado con el baseline del perfil. Ver [Diagnóstico](../guias/diagnostico.md).
+
+### `proxy_health()`
+
+Devuelve una foto del health-check de proxies: `{url: {"fails": int, "cooldown_remaining": float}}`. Solo proxies con fallos registrados aparecen; el contador se reinicia tras un éxito. Ver [Proxies](../guias/proxies.md).
 
 ### `save_cookies(path)` / `load_cookies(path, *, replace=False)`
 

@@ -21,7 +21,7 @@ Requisitos: Go 1.27+ con cgo y `gcc`/`clang`.
 python scripts/build.py
 ```
 
-Genera `dist/libdamned.so` (o `.dylib` / `damned.dll`) y `dist/libdamned.h`, y copia la librería a `python/damned/_lib/`.
+Genera `dist/libdamned.so` (o `.dylib` / `damned.dll`) y `dist/libdamned.h`, y copia la librería a `python/damned/_lib/`. En POSIX compila además `python/damned/_fast.c` como `_lib/_damnedfast.so`, la extensión opcional que acelera el camino caliente; si no se puede compilar, Python usa ctypes sin más.
 
 Para editar el paquete en modo desarrollo:
 
