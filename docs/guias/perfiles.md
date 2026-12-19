@@ -34,7 +34,7 @@ La sesión mantiene handles alternativos cacheados para los perfiles pedidos por
 
 - **Chrome** (`chrome_155`): Client Hints, HTTP/2 y HTTP/3 con ajustes Chrome, ECH disponible.
 - **Firefox** (`firefox_144`–`firefox_155`): sin Client Hints, orden de cabeceras propio, HTTP/3 y ECH disponibles.
-- **Safari** (`safari_26_*`, `safari_27_*`): huella de Safari de escritorio; HTTP/3 disponible; sin ECH ni Client Hints.
+- **Safari** (`safari_26_*`, `safari_27_*`): huella de Safari de escritorio; HTTP/3 disponible; sin ECH ni Client Hints. `safari_27_2` usa el orden clásico de cabeceras (`accept` primero, sin `priority`) y `accept-encoding: gzip, deflate, br`.
 - **Safari iOS** (`safari_ios_27_0`): versión móvil de Safari.
 
 Los perfiles se definen en un catálogo propio del proyecto, no se descargan de servicios externos ni de `curl_cffi`.

@@ -228,6 +228,20 @@ func parseMajor(version string) int {
 	return n
 }
 
+// versionAtLeast reports whether version >= major.minor.
+func versionAtLeast(version string, major, minor int) bool {
+	parts := strings.Split(version, ".")
+	gotMajor, _ := strconv.Atoi(parts[0])
+	gotMinor := 0
+	if len(parts) > 1 {
+		gotMinor, _ = strconv.Atoi(parts[1])
+	}
+	if gotMajor != major {
+		return gotMajor > major
+	}
+	return gotMinor >= minor
+}
+
 // defaultsFor returns the profile's default headers and their send order.
 func defaultsFor(family, version string) ([][2]string, []string) {
 	major := parseMajor(version)
@@ -275,6 +289,22 @@ func defaultsFor(family, version string) ([][2]string, []string) {
 			enc += ", zstd"
 		}
 		if major >= 18 {
+			// Safari 27.2 vuelve al orden clásico: accept primero, sin priority
+			// y con el accept-encoding de antes de 26 (sin zstd).
+			if family == "safari" && versionAtLeast(version, 27, 2) {
+				return [][2]string{
+					{"accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
+					{"sec-fetch-site", "none"},
+					{"sec-fetch-mode", "navigate"},
+					{"sec-fetch-dest", "document"},
+					{"user-agent", ua},
+					{"accept-language", "en-US,en;q=0.9"},
+					{"accept-encoding", "gzip, deflate, br"},
+				}, []string{
+					"accept", "sec-fetch-site", "sec-fetch-mode", "sec-fetch-dest",
+					"user-agent", "accept-language", "accept-encoding",
+				}
+			}
 			pairs := [][2]string{
 				{"sec-fetch-dest", "document"},
 				{"user-agent", ua},
