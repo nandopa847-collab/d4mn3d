@@ -40,6 +40,8 @@ go test ./core/ ./bridge/
 
 `tests/` levanta servidores locales de eco HTTP, WebSocket (`ws://` y `wss://` con certificado de pruebas) y proxies HTTP CONNECT / SOCKS5. Los tests marcados `network` consultan servicios públicos (HTTPS, WebSockets, HTTP/3 y descargas).
 
+Los fuzzers de `core/` cubren Alt-Svc, ECH/DoH, MASQUE, SOCKS5 UDP y WebSocket. Se ejecutan con `go test ./core/ -run='^$' -fuzz=FuzzDNSQueryHost -fuzztime=10s` (o el target `Fuzz*` que se quiera).
+
 ## Otras comprobaciones
 
 ```bash
